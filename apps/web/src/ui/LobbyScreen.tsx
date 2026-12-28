@@ -13,6 +13,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { supportsSetSinkId } from '../config/themeBridge';
 import { VadMeter } from '../engine/audio/VadMeter';
+import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
 import { AVATAR_PRESETS, useRoomStore } from '../store/useRoomStore';
 import { FocusTrapModal } from './FocusTrapModal';
@@ -176,6 +177,11 @@ export function LobbyScreen(): ReactElement {
     void liveKitManager.join(roomName, identity, displayName.trim() || 'Guest');
   };
 
+  const handleStartSoloDemo = (): void => {
+    stopPreview();
+    void soloDemoController.start();
+  };
+
   return (
     <FocusTrapModal
       ariaLabelledBy="lobby-dialog-title"
@@ -331,13 +337,23 @@ export function LobbyScreen(): ReactElement {
           </p>
         )}
 
-        <button
-          type="submit"
-          disabled={isConnecting || roomName.trim().length === 0}
-          className="w-full rounded-lg bg-avatar-local px-4 py-2.5 text-sm font-semibold text-canvas-bg transition hover:brightness-110 disabled:cursor-wait disabled:opacity-60"
-        >
-          {isConnecting ? 'Joining...' : 'Enter Office'}
-        </button>
+        <div className="space-y-2">
+          <button
+            type="submit"
+            disabled={isConnecting || roomName.trim().length === 0}
+            className="w-full rounded-lg bg-avatar-local px-4 py-2.5 text-sm font-semibold text-canvas-bg transition hover:brightness-110 focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none disabled:cursor-wait disabled:opacity-60"
+          >
+            {isConnecting ? 'Joining...' : 'Enter Office'}
+          </button>
+          <button
+            type="button"
+            onClick={handleStartSoloDemo}
+            disabled={isConnecting}
+            className="w-full rounded-lg border border-zone-highlight/70 bg-zone-highlight/10 px-4 py-2 text-xs font-semibold text-zone-highlight transition hover:bg-zone-highlight/20 focus-visible:ring-2 focus-visible:ring-zone-highlight focus-visible:outline-none disabled:opacity-60"
+          >
+            Try Solo Demo (with AI Bots)
+          </button>
+        </div>
       </motion.form>
     </FocusTrapModal>
   );

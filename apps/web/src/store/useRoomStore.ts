@@ -70,6 +70,7 @@ export interface RoomStoreState {
   isMuted: boolean;
   listenOnly: boolean;
   audioBlocked: boolean;
+  isDemoMode: boolean;
   error: string | null;
   localPosition: { readonly x: number; readonly y: number };
   localZoneName: string | null;
@@ -95,6 +96,7 @@ export interface RoomStoreState {
   setMuted: (muted: boolean) => void;
   setListenOnly: (listenOnly: boolean) => void;
   setAudioBlocked: (blocked: boolean) => void;
+  setDemoMode: (isDemoMode: boolean) => void;
   setLocalPosition: (x: number, y: number) => void;
   setLocalZone: (zoneName: string | null, zoneLabel: string | null) => void;
   setPeerZone: (peerId: string, zoneName: string | null) => void;
@@ -137,6 +139,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   isMuted: false,
   listenOnly: false,
   audioBlocked: false,
+  isDemoMode: false,
   error: null,
   localPosition: { x: 0, y: 0 },
   localZoneName: null,
@@ -162,6 +165,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   setMuted: (isMuted) => set({ isMuted }),
   setListenOnly: (listenOnly) => set({ listenOnly }),
   setAudioBlocked: (audioBlocked) => set({ audioBlocked }),
+  setDemoMode: (isDemoMode) => set({ isDemoMode }),
   setLocalPosition: (x, y) => set({ localPosition: { x, y } }),
   setLocalZone: (localZoneName, localZoneLabel) => set({ localZoneName, localZoneLabel }),
   setPeerZone: (peerId, zoneName) =>
@@ -358,6 +362,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
       isMuted: false,
       listenOnly: false,
       audioBlocked: false,
+      isDemoMode: false,
       error: null,
       isScreenSharing: false,
       screenShareNotice: null,

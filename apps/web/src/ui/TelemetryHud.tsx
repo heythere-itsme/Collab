@@ -8,6 +8,7 @@
 
 import { useEffect, useState, type ReactElement } from 'react';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
+import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
 import {
   readCullingStats,
@@ -19,7 +20,10 @@ import { useRoomStore } from '../store/useRoomStore';
 /** Shared frame-counter handle ticked from `StageManager` with zero overhead. */
 export const telemetryCollector = new StatsCollector({
   getStatsReport: () => liveKitManager.getPeerConnectionStats(),
-  getActivePannerCount: () => spatialAudioEngine.getActivePeerCount(),
+  getActivePannerCount: () =>
+    soloDemoController.isActive()
+      ? soloDemoController.getActiveBotCount()
+      : spatialAudioEngine.getActivePeerCount(),
   getCullingStats: () => readCullingStats(),
 });
 

@@ -12,6 +12,7 @@
  */
 
 import type { ReactElement } from 'react';
+import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
 import { useRoomStore } from '../store/useRoomStore';
 
@@ -26,6 +27,7 @@ export function BasicHud(): ReactElement {
   const connectionStatus = useRoomStore((s) => s.connectionStatus);
   const isMuted = useRoomStore((s) => s.isMuted);
   const listenOnly = useRoomStore((s) => s.listenOnly);
+  const isDemoMode = useRoomStore((s) => s.isDemoMode);
   const isScreenSharing = useRoomStore((s) => s.isScreenSharing);
   const screenShareNotice = useRoomStore((s) => s.screenShareNotice);
   const showAudioRadius = useRoomStore((s) => s.showAudioRadius);
@@ -44,6 +46,10 @@ export function BasicHud(): ReactElement {
   };
 
   const handleLeave = (): void => {
+    if (isDemoMode) {
+      void soloDemoController.stop();
+      return;
+    }
     void liveKitManager.leave();
   };
 
@@ -58,6 +64,14 @@ export function BasicHud(): ReactElement {
         className="flex items-center gap-2 rounded-xl border border-wall-fill/80 bg-canvas-bg/80 px-3 py-2 text-xs text-slate-100 shadow-xl backdrop-blur-md"
       >
         <span className="font-semibold text-avatar-local">{roomName}</span>
+        {isDemoMode && (
+          <span
+            role="status"
+            className="rounded bg-zone-highlight/20 px-1.5 py-0.5 text-[10px] font-semibold text-zone-highlight"
+          >
+            Solo Demo
+          </span>
+        )}
         {connectionStatus === 'reconnecting' && (
           <span
             role="status"
@@ -102,29 +116,32 @@ export function BasicHud(): ReactElement {
         <button
           type="button"
           onClick={handleToggleMute}
-          disabled={listenOnly}
+          disabled={listenOnly || isDemoMode}
           aria-pressed={isMuted}
-          aria-label={listenOnly ? 'Microphone unavailable (listen-only mode)' : isMuted ? 'Unmute microphone' : 'Mute microphone'}
+          aria-label={isDemoMode ? 'Microphone disabled in solo demo' : listenOnly ? 'Microphone unavailable (listen-only mode)' : isMuted ? 'Unmute microphone' : 'Mute microphone'}
           className={`rounded-lg border border-wall-fill px-2.5 py-1 font-semibold text-white transition ${FOCUS_RING} ${
-            listenOnly
+            listenOnly || isDemoMode
               ? 'cursor-not-allowed bg-wall-fill/50 opacity-60'
               : isMuted
                 ? 'bg-wall-fill hover:bg-slate-600'
                 : 'bg-zone-highlight text-canvas-bg hover:brightness-110'
           }`}
         >
-          {listenOnly ? 'Listen-only' : isMuted ? 'Unmute' : 'Mute'}
+          {isDemoMode ? 'Demo Mode' : listenOnly ? 'Listen-only' : isMuted ? 'Unmute' : 'Mute'}
         </button>
 
         <button
           type="button"
           onClick={handleToggleScreenShare}
+          disabled={isDemoMode}
           aria-pressed={isScreenSharing}
-          aria-label={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
+          aria-label={isDemoMode ? 'Screen sharing unavailable in offline solo demo' : isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
           className={`rounded-lg border border-wall-fill px-2.5 py-1 font-semibold transition ${FOCUS_RING} ${
-            isScreenSharing
-              ? 'bg-zone-highlight text-canvas-bg hover:brightness-110'
-              : 'text-slate-100 hover:bg-wall-fill/50'
+            isDemoMode
+              ? 'cursor-not-allowed opacity-50'
+              : isScreenSharing
+                ? 'bg-zone-highlight text-canvas-bg hover:brightness-110'
+                : 'text-slate-100 hover:bg-wall-fill/50'
           }`}
         >
           {isScreenSharing ? 'Stop Share' : 'Share Screen'}

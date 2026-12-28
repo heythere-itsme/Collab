@@ -14,6 +14,7 @@ import { COLORS } from '../config/colors.config';
 import { PHYSICS_CONFIG } from '../config/physics.config';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
 import { StageManager } from '../engine/canvas/StageManager';
+import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { socketClient } from '../network/SocketClient';
 import { AVATAR_PRESETS, useRoomStore } from '../store/useRoomStore';
 
@@ -57,6 +58,9 @@ export function CanvasViewport(): ReactElement {
         if (!aborted) {
           useRoomStore.getState().setLocalPosition(x, y);
           spatialAudioEngine.setListenerPosition(x, y);
+          if (soloDemoController.isActive()) {
+            soloDemoController.setListenerPosition(x, y);
+          }
           socketClient.sendPositionUpdate(x, y);
           setPosition({ x: Math.round(x), y: Math.round(y) });
         }
