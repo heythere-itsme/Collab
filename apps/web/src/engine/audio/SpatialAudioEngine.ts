@@ -138,6 +138,13 @@ export class SpatialAudioEngine {
   }
 
   /**
+   * Returns a remote peer's current stabilized private zone name (or `null` for open floor).
+   */
+  getPeerZone(peerId: string): string | null {
+    return this.zoneManager?.getActiveZone(peerId) ?? null;
+  }
+
+  /**
    * Re-evaluates debounced zone transitions even while avatars stand stationary,
    * smoothly ramping affected `GainNode`s when a zone change commits.
    */

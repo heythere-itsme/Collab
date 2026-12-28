@@ -8,6 +8,7 @@
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
  * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
  * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
+ * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  */
 
 import { Application, Container, Graphics, Text, type Ticker } from 'pixi.js';
@@ -51,7 +52,7 @@ const ZONE_STROKE_WIDTH_PX = 2;
 export type PositionListener = (x: number, y: number) => void;
 
 /** Callback invoked whenever the local avatar's stabilized private zone changes. */
-export type ZoneChangeListener = (zoneLabel: string | null) => void;
+export type ZoneChangeListener = (zoneName: string | null, zoneLabel: string | null) => void;
 
 /**
  * Owns a single PixiJS v8 stage instance and encapsulates StrictMode-safe
@@ -139,7 +140,7 @@ export class StageManager {
     const activeZone = spatialAudioEngine.refreshZoneIsolation();
     if (activeZone !== this.lastReportedZone) {
       this.lastReportedZone = activeZone;
-      this.onZoneChange?.(this.zoneManager?.getZoneLabel(activeZone) ?? null);
+      this.onZoneChange?.(activeZone, this.zoneManager?.getZoneLabel(activeZone) ?? null);
     }
   };
 
@@ -238,7 +239,7 @@ export class StageManager {
     this.onPositionChange?.(this.avatarX, this.avatarY);
     const initialZone = spatialAudioEngine.getListenerZone();
     this.lastReportedZone = initialZone;
-    this.onZoneChange?.(this.zoneManager?.getZoneLabel(initialZone) ?? null);
+    this.onZoneChange?.(initialZone, this.zoneManager?.getZoneLabel(initialZone) ?? null);
 
     this.resizeObserver = new ResizeObserver(() => {
       if (this.destroyed || !this.app) {

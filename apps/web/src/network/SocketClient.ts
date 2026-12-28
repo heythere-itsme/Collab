@@ -4,12 +4,22 @@
  * @module @collab/web/network/SocketClient
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
+ * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  */
 
-import type { RoomJoinEvent, RoomLeaveEvent, RoomSnapshotEvent } from '@collab/shared';
+import type {
+  ChatMessage,
+  RoomJoinEvent,
+  RoomLeaveEvent,
+  RoomMoveEvent,
+  RoomSnapshotEvent,
+} from '@collab/shared';
 import { io, type Socket } from 'socket.io-client';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
 import { useRoomStore } from '../store/useRoomStore';
+
+/** Minimum interval between Socket.IO position updates for server-side chat scoping (unit: milliseconds). */
+const POSITION_SYNC_INTERVAL_MS = 100;
 
 /** Default backend server URL used when `VITE_SERVER_URL` is not configured. */
 export const DEFAULT_SERVER_URL = 'http://localhost:3001';
@@ -29,6 +39,8 @@ export class SocketClient {
   private socket: Socket | null = null;
   private activeRoomId: string | null = null;
   private activeUserId: string | null = null;
+  private moveSeq = 0;
+  private lastMoveSentAt = 0;
 
   /**
    * Connects to the Socket.IO server and joins `roomId` with initial metadata.
@@ -101,7 +113,55 @@ export class SocketClient {
       useRoomStore.getState().removeRemotePeer(event.userId);
     });
 
+    socket.on('chat:message', (message: ChatMessage) => {
+      useRoomStore.getState().appendChatMessage(message);
+    });
+
     this.socket = socket;
+  }
+
+  /**
+   * Sends a throttled position update to the server so server-enforced
+   * proximity and private-zone chat checks track accurate coordinates.
+   */
+  sendPositionUpdate(x: number, y: number, force = false): void {
+    if (!this.socket || !this.socket.connected || !this.activeRoomId || !this.activeUserId) {
+      return;
+    }
+
+    const now = Date.now();
+    if (!force && now - this.lastMoveSentAt < POSITION_SYNC_INTERVAL_MS) {
+      return;
+    }
+    this.lastMoveSentAt = now;
+    this.moveSeq += 1;
+
+    const event: RoomMoveEvent = {
+      type: 'room:move',
+      roomId: this.activeRoomId,
+      userId: this.activeUserId,
+      transform: { position: { x, y } },
+      sequence: this.moveSeq,
+      timestamp: now,
+    };
+    this.socket.emit('room:event', event);
+  }
+
+  /**
+   * Sends a proximity chat message to the server where sanitization, rate
+   * limiting, zone matching, and radius filtering are strictly enforced.
+   */
+  sendChatMessage(body: string): Promise<{ ok: boolean; error?: string }> {
+    const socket = this.socket;
+    if (!socket || !socket.connected) {
+      return Promise.resolve({ ok: false, error: 'Connect to a room to send messages.' });
+    }
+
+    return new Promise((resolve) => {
+      socket.emit('chat:send', { body }, (ack: { ok: boolean; error?: string } | undefined) => {
+        resolve(ack ?? { ok: true });
+      });
+    });
   }
 
   /**
@@ -124,6 +184,8 @@ export class SocketClient {
     this.socket = null;
     this.activeRoomId = null;
     this.activeUserId = null;
+    this.moveSeq = 0;
+    this.lastMoveSentAt = 0;
   }
 }
 

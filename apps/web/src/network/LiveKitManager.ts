@@ -6,15 +6,18 @@
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
  * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
+ * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  */
 
 import {
   Room,
   RoomEvent,
   Track,
+  type LocalTrackPublication,
   type RemoteParticipant,
   type RemoteTrack,
   type RemoteTrackPublication,
+  type RemoteVideoTrack,
 } from 'livekit-client';
 import { PHYSICS_CONFIG, TICK_INTERVAL_MS } from '../config/physics.config';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
@@ -85,6 +88,22 @@ function isNotAllowedError(error: unknown): boolean {
   return false;
 }
 
+/**
+ * Checks whether screen sharing was canceled via browser picker dismissal.
+ */
+function isScreenShareCanceledError(error: unknown): boolean {
+  if (isNotAllowedError(error)) {
+    return true;
+  }
+  if (error instanceof DOMException) {
+    return error.name === 'AbortError';
+  }
+  if (error instanceof Error) {
+    return error.name === 'AbortError' || error.message.toLowerCase().includes('cancel');
+  }
+  return false;
+}
+
 interface TokenApiResponse {
   readonly token: string;
   readonly livekitUrl: string;
@@ -99,6 +118,13 @@ interface TokenApiResponse {
 export class LiveKitManager {
   private room: Room | null = null;
   private broadcastTimer: number | null = null;
+  private screenShareTrack: MediaStreamTrack | null = null;
+  private readonly handleScreenTrackEnded = (): void => {
+    // WHY: Chromium/Safari's native floating "Stop sharing" control ends the
+    // underlying MediaStreamTrack directly without invoking our React button.
+    // Cleaning up here keeps LiveKit publication state and HUD in sync.
+    void this.stopScreenShare();
+  };
   private seq = 0;
   private lastSentX = Number.NaN;
   private lastSentY = Number.NaN;
@@ -209,11 +235,71 @@ export class LiveKitManager {
   }
 
   /**
+   * Toggles local screen-share publishing via LiveKit.
+   */
+  async toggleScreenShare(): Promise<void> {
+    if (useRoomStore.getState().isScreenSharing) {
+      await this.stopScreenShare();
+      return;
+    }
+    await this.startScreenShare();
+  }
+
+  /**
+   * Publishes the local screen-share track (`setScreenShareEnabled(true)`),
+   * gracefully ignoring picker cancellation (`NotAllowedError` / `AbortError`)
+   * and binding the native browser track-ended event for cleanup.
+   */
+  async startScreenShare(): Promise<void> {
+    const store = useRoomStore.getState();
+    if (!this.room) {
+      return;
+    }
+
+    try {
+      await this.room.localParticipant.setScreenShareEnabled(true);
+      const publication = this.room.localParticipant.getTrackPublication(
+        Track.Source.ScreenShare,
+      );
+      const mediaTrack = publication?.track?.mediaStreamTrack ?? null;
+      this.bindScreenTrackEnded(mediaTrack);
+      store.setScreenSharing(mediaTrack !== null, null);
+    } catch (error) {
+      this.detachScreenTrackEnded();
+      if (isScreenShareCanceledError(error)) {
+        store.setScreenSharing(false, 'Screen share canceled.');
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Unable to start screen share.';
+      store.setScreenSharing(false, message);
+    }
+  }
+
+  /**
+   * Stops local screen sharing and removes native track-ended listeners.
+   */
+  async stopScreenShare(): Promise<void> {
+    this.detachScreenTrackEnded();
+    useRoomStore.getState().setScreenSharing(false, null);
+
+    if (!this.room) {
+      return;
+    }
+
+    try {
+      await this.room.localParticipant.setScreenShareEnabled(false);
+    } catch {
+      // Track may already be unpublished after native browser "Stop sharing".
+    }
+  }
+
+  /**
    * Stops broadcasting, detaches remote audio elements, disconnects LiveKit
    * and Socket.IO, and resets store state.
    */
   async leave(): Promise<void> {
     this.stopBroadcastLoop();
+    this.detachScreenTrackEnded();
     socketClient.disconnect();
     spatialAudioEngine.detachLocalTrack();
     spatialAudioEngine.clearPeers();
@@ -246,6 +332,9 @@ export class LiveKitManager {
         .applyRemotePosition(participant.identity, packet.x, packet.y, packet.seq, packet.ts);
       if (applied) {
         spatialAudioEngine.setPeerPosition(participant.identity, packet.x, packet.y);
+        useRoomStore
+          .getState()
+          .setPeerZone(participant.identity, spatialAudioEngine.getPeerZone(participant.identity));
       }
     });
 
@@ -267,13 +356,24 @@ export class LiveKitManager {
       RoomEvent.TrackSubscribed,
       (
         track: RemoteTrack,
-        _publication: RemoteTrackPublication,
+        publication: RemoteTrackPublication,
         participant: RemoteParticipant,
       ) => {
-        if (track.kind !== Track.Kind.Audio) {
+        if (track.kind === Track.Kind.Audio) {
+          spatialAudioEngine.attachPeerTrack(participant.identity, track.mediaStreamTrack);
           return;
         }
-        spatialAudioEngine.attachPeerTrack(participant.identity, track.mediaStreamTrack);
+        if (
+          track.kind === Track.Kind.Video &&
+          publication.source === Track.Source.ScreenShare
+        ) {
+          useRoomStore.getState().upsertRemoteScreenShare({
+            peerId: participant.identity,
+            displayName: participant.name || participant.identity,
+            trackSid: publication.trackSid,
+            track: track as RemoteVideoTrack,
+          });
+        }
       },
     );
 
@@ -281,22 +381,55 @@ export class LiveKitManager {
       RoomEvent.TrackUnsubscribed,
       (
         track: RemoteTrack,
-        _publication: RemoteTrackPublication,
+        publication: RemoteTrackPublication,
         participant: RemoteParticipant,
       ) => {
-        if (track.kind !== Track.Kind.Audio) {
+        if (track.kind === Track.Kind.Audio) {
+          spatialAudioEngine.detachPeerTrack(participant.identity, track.mediaStreamTrack.id);
           return;
         }
-        spatialAudioEngine.detachPeerTrack(participant.identity, track.mediaStreamTrack.id);
+        if (
+          track.kind === Track.Kind.Video &&
+          publication.source === Track.Source.ScreenShare
+        ) {
+          useRoomStore
+            .getState()
+            .removeRemoteScreenShare(participant.identity, publication.trackSid);
+        }
       },
     );
 
+    room.on(RoomEvent.LocalTrackUnpublished, (publication: LocalTrackPublication) => {
+      if (publication.source === Track.Source.ScreenShare) {
+        this.detachScreenTrackEnded();
+        useRoomStore.getState().setScreenSharing(false, null);
+      }
+    });
+
     room.on(RoomEvent.Disconnected, () => {
       this.stopBroadcastLoop();
+      this.detachScreenTrackEnded();
       spatialAudioEngine.detachLocalTrack();
       spatialAudioEngine.clearPeers();
       useRoomStore.getState().resetSession();
     });
+  }
+
+  private bindScreenTrackEnded(track: MediaStreamTrack | null): void {
+    this.detachScreenTrackEnded();
+    if (!track) {
+      return;
+    }
+    this.screenShareTrack = track;
+    track.addEventListener('ended', this.handleScreenTrackEnded, { once: true });
+  }
+
+  private detachScreenTrackEnded(): void {
+    if (!this.screenShareTrack) {
+      return;
+    }
+    this.screenShareTrack.removeEventListener('ended', this.handleScreenTrackEnded);
+    this.screenShareTrack = null;
   }
 
   private resetBroadcastState(): void {

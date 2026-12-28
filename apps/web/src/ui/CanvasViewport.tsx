@@ -6,6 +6,7 @@
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
+ * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  */
 
 import { useEffect, useRef, useState, type ReactElement } from 'react';
@@ -13,6 +14,7 @@ import { COLORS } from '../config/colors.config';
 import { PHYSICS_CONFIG } from '../config/physics.config';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
 import { StageManager } from '../engine/canvas/StageManager';
+import { socketClient } from '../network/SocketClient';
 import { useRoomStore } from '../store/useRoomStore';
 
 interface AvatarReadout {
@@ -50,11 +52,15 @@ export function CanvasViewport(): ReactElement {
         if (!aborted) {
           useRoomStore.getState().setLocalPosition(x, y);
           spatialAudioEngine.setListenerPosition(x, y);
+          socketClient.sendPositionUpdate(x, y);
           setPosition({ x: Math.round(x), y: Math.round(y) });
         }
       },
-      (label) => {
+      (zoneName, label) => {
         if (!aborted) {
+          useRoomStore.getState().setLocalZone(zoneName, label);
+          const pos = useRoomStore.getState().localPosition;
+          socketClient.sendPositionUpdate(pos.x, pos.y, true);
           setZoneLabel(label);
         }
       },

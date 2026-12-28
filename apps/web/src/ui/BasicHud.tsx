@@ -1,9 +1,9 @@
 /**
  * @fileoverview Minimal room controls HUD providing Room input, Join/Leave
- * actions, Mute toggle, and a listen-only indicator when microphone access is
- * denied (`NotAllowedError`).
+ * actions, Mute toggle, Screen Share toggle, and listen-only/cancel notices.
  * @module @collab/web/ui/BasicHud
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
+ * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  */
 
 import type { FormEvent, ReactElement } from 'react';
@@ -21,6 +21,8 @@ export function BasicHud(): ReactElement {
   const connectionStatus = useRoomStore((s) => s.connectionStatus);
   const isMuted = useRoomStore((s) => s.isMuted);
   const listenOnly = useRoomStore((s) => s.listenOnly);
+  const isScreenSharing = useRoomStore((s) => s.isScreenSharing);
+  const screenShareNotice = useRoomStore((s) => s.screenShareNotice);
   const error = useRoomStore((s) => s.error);
   const peerCount = useRoomStore((s) => Object.keys(s.remotePeers).length);
   const setRoomName = useRoomStore((s) => s.setRoomName);
@@ -35,6 +37,10 @@ export function BasicHud(): ReactElement {
 
   const handleToggleMute = (): void => {
     void liveKitManager.toggleMute();
+  };
+
+  const handleToggleScreenShare = (): void => {
+    void liveKitManager.toggleScreenShare();
   };
 
   const handleLeave = (): void => {
@@ -126,6 +132,21 @@ export function BasicHud(): ReactElement {
             </button>
             <button
               type="button"
+              onClick={handleToggleScreenShare}
+              style={{
+                padding: '0.3rem 0.7rem',
+                borderRadius: '0.35rem',
+                border: `1px solid ${COLORS.wallFill.hex}`,
+                backgroundColor: isScreenSharing ? COLORS.zoneHighlight.hex : 'transparent',
+                color: '#f8fafc',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {isScreenSharing ? 'Stop Share' : 'Share Screen'}
+            </button>
+            <button
+              type="button"
               onClick={handleLeave}
               style={{
                 padding: '0.3rem 0.7rem',
@@ -155,6 +176,22 @@ export function BasicHud(): ReactElement {
           }}
         >
           Microphone permission denied — joined in listen-only mode.
+        </div>
+      )}
+
+      {screenShareNotice && (
+        <div
+          role="status"
+          style={{
+            padding: '0.35rem 0.65rem',
+            borderRadius: '0.4rem',
+            backgroundColor: 'rgba(15, 23, 42, 0.9)',
+            border: `1px solid ${COLORS.avatarLocal.hex}`,
+            color: COLORS.avatarLocal.hex,
+            fontSize: '0.75rem',
+          }}
+        >
+          {screenShareNotice}
         </div>
       )}
 

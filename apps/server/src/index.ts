@@ -4,6 +4,7 @@
  * the `POST /api/token` LiveKit route, and the Socket.IO room relay.
  * @module @collab/server
  * @see Step 1.3 — Fastify LiveKit token endpoint, Socket.IO relay, and Docker Compose
+ * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  */
 
 import cors from '@fastify/cors';
@@ -18,6 +19,7 @@ import { pathToFileURL } from 'node:url';
 import { loadEnv, type ServerEnv } from './config/env.js';
 import { tokenRoute } from './routes/token.route.js';
 import { attachRoomSocketServer } from './sockets/room.socket.js';
+import type { ChatSocketOptions } from './sockets/chat.socket.js';
 
 /** Default HTTP/WebSocket listen port for local development (unit: TCP port number). */
 export const DEFAULT_SERVER_PORT = 3001;
@@ -33,7 +35,10 @@ export function parseRoomEvent(payload: unknown): RoomEvent {
  * Builds and configures the Fastify server instance without immediately listening,
  * enabling clean integration tests via `app.inject()` or `app.listen()`.
  */
-export async function buildServer(env: ServerEnv): Promise<FastifyInstance> {
+export async function buildServer(
+  env: ServerEnv,
+  chatOptions?: ChatSocketOptions,
+): Promise<FastifyInstance> {
   const app = Fastify({
     logger: env.NODE_ENV !== 'test',
   });
@@ -86,7 +91,12 @@ export async function buildServer(env: ServerEnv): Promise<FastifyInstance> {
 
   await app.register(tokenRoute, { env });
 
-  attachRoomSocketServer(app.server, { corsOrigins: env.CORS_ORIGINS });
+  attachRoomSocketServer(
+    app.server,
+    chatOptions
+      ? { corsOrigins: env.CORS_ORIGINS, chat: chatOptions }
+      : { corsOrigins: env.CORS_ORIGINS },
+  );
 
   return app;
 }

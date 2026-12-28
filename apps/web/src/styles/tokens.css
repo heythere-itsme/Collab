@@ -1,7 +1,11 @@
 /**
- * @fileoverview CSS custom property definitions matching `colors.config.ts`.
+ * @fileoverview Tailwind CSS v4 entry and CSS custom property definitions
+ * matching `colors.config.ts`.
  * @see Step 1.1 — Monorepo scaffold, typed configs, and shared schemas
+ * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  */
+
+@import "tailwindcss";
 
 :root {
   --color-canvas-bg: #0f172a;
@@ -11,18 +15,20 @@
   --color-zone-highlight: #22c55e;
 }
 
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
+@layer base {
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
 
-html,
-body,
-#root {
-  width: 100%;
-  height: 100%;
-  background-color: var(--color-canvas-bg);
-  color: #f8fafc;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    background-color: var(--color-canvas-bg);
+    color: #f8fafc;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
 }

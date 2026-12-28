@@ -1,14 +1,14 @@
 /**
- * @fileoverview Socket.IO room relay handling validated join/leave events and
- * broadcasting peer snapshots using `@collab/shared` Zod schemas.
+ * @fileoverview Socket.IO room relay handling validated join/leave events,
+ * peer snapshots, movement tracking, and server-enforced proximity chat.
  * @module @collab/server/sockets/room
  * @see Step 1.3 — Fastify LiveKit token endpoint, Socket.IO relay, and Docker Compose
+ * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  */
 
 import {
   ParticipantTransformSchema,
   RoomEventSchema,
-  type RoomChatEvent,
   type RoomJoinEvent,
   type RoomLeaveEvent,
   type RoomMember,
@@ -18,6 +18,11 @@ import {
 import type { Server as HttpServer } from 'node:http';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { z } from 'zod';
+import {
+  createProximityChatRelay,
+  type ActiveSocketMembership,
+  type ChatSocketOptions,
+} from './chat.socket.js';
 
 const SafeIdentifierSchema = z
   .string()
@@ -41,19 +46,15 @@ export const LeavePayloadSchema = z.object({
   userId: SafeIdentifierSchema,
 });
 
-interface SocketMembership {
-  roomId: string;
-  userId: string;
-}
-
-/** Options controlling Socket.IO CORS enforcement. */
+/** Options controlling Socket.IO CORS enforcement and proximity chat rules. */
 export interface RoomSocketOptions {
   readonly corsOrigins: readonly string[];
+  readonly chat?: ChatSocketOptions;
 }
 
 /**
  * Attaches a Socket.IO server to the provided Node HTTP server and wires
- * room join/leave, peer snapshot, movement, and chat event relaying.
+ * room join/leave, peer snapshot, movement, and server-enforced proximity chat.
  */
 export function attachRoomSocketServer(
   httpServer: HttpServer,
@@ -69,7 +70,8 @@ export function attachRoomSocketServer(
 
   // In-memory room state map: roomId -> (userId -> RoomMember).
   const rooms = new Map<string, Map<string, RoomMember>>();
-  const memberships = new Map<string, SocketMembership>();
+  const memberships = new Map<string, ActiveSocketMembership>();
+  const chatRelay = createProximityChatRelay(io, rooms, memberships, options.chat);
 
   const removeMembership = (socket: Socket): void => {
     const membership = memberships.get(socket.id);
@@ -127,7 +129,7 @@ export function attachRoomSocketServer(
         rooms.set(roomId, roomMembers);
       }
       roomMembers.set(userId, member);
-      memberships.set(socket.id, { roomId, userId });
+      memberships.set(socket.id, { socketId: socket.id, roomId, userId });
 
       void socket.join(roomId);
 
@@ -165,6 +167,8 @@ export function attachRoomSocketServer(
       ack?.({ ok: true });
     });
 
+    chatRelay.registerSocket(socket);
+
     socket.on('room:event', (rawPayload: unknown) => {
       const membership = memberships.get(socket.id);
       if (!membership) {
@@ -195,12 +199,13 @@ export function attachRoomSocketServer(
         }
         socket.to(membership.roomId).emit('room:event', moveEvent);
       } else if (event.type === 'room:chat') {
-        const chatEvent: RoomChatEvent = event;
-        io.to(membership.roomId).emit('room:event', chatEvent);
+        // Route legacy `room:chat` events through the same server-enforced proximity filter.
+        chatRelay.deliverChat(socket, event.message.body);
       }
     });
 
     socket.on('disconnect', () => {
+      chatRelay.cleanupSocket(socket.id);
       removeMembership(socket);
     });
   });
