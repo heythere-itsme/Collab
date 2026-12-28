@@ -1,12 +1,14 @@
 /**
  * @fileoverview Entrypoint for the `@collab/server` Fastify 5 + Socket.IO server.
  * Wires fail-fast env validation, explicit CORS allowlisting, Zod type provider,
- * LiveKit token minting, signed deep-link invite routes (F1.4), private-room
- * ACLs (F1.2), and multi-channel tagged chat (F1.3).
+ * LiveKit token minting (ban/cooldown gated), signed deep-link invites (F1.4),
+ * poster raster upload/serving (R1.3), Creator-only RBAC/audit store (R1.1),
+ * dynamic private rooms (R1.2), moderation (R1.4), mutual block (R1.5), and
+ * universal reports (R1.6).
  * @module @collab/server
- * @see Step 1.3 — Fastify LiveKit token endpoint, Socket.IO relay, and Docker Compose
- * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
+ * @see Step 1.3–2.5 — Core Fastify/Socket.IO server & proximity chat
  * @see F1.2–F1.4 — Private rooms, multi-channel chat, signed deep-link invites
+ * @see R1.1–R1.6 — RBAC, dynamic private rooms, posters, mod suite, block, reports
  */
 
 import cors from '@fastify/cors';
@@ -20,24 +22,18 @@ import {
 import { pathToFileURL } from 'node:url';
 import { loadEnv, type ServerEnv } from './config/env.js';
 import { createInviteStore, inviteRoute, type InviteStore } from './routes/invite.route.js';
+import { postersRoute } from './routes/posters.route.js';
 import { tokenRoute } from './routes/token.route.js';
 import type { ChatSocketOptions } from './sockets/chat.socket.js';
 import { attachRoomSocketServer, type RoomSocketOptions } from './sockets/room.socket.js';
+import { RoomAccessStore } from './state/roomAccessStore.js';
 
-/** Default HTTP/WebSocket listen port for local development (unit: TCP port number). */
 export const DEFAULT_SERVER_PORT = 3001;
 
-/**
- * Validates an incoming raw payload against the shared `RoomEventSchema`.
- */
 export function parseRoomEvent(payload: unknown): RoomEvent {
   return RoomEventSchema.parse(payload);
 }
 
-/**
- * Builds and configures the Fastify server instance without immediately listening,
- * enabling clean integration tests via `app.inject()` or `app.listen()`.
- */
 export async function buildServer(
   env: ServerEnv,
   chatOptions?: ChatSocketOptions,
@@ -46,17 +42,17 @@ export async function buildServer(
 ): Promise<FastifyInstance> {
   const app = Fastify({
     logger: env.NODE_ENV !== 'test',
-    // WHY (F1.4): Signed HMAC invite tokens (base64url payload + SHA-256 tag)
-    // are ~180–280 chars, exceeding Fastify's default 100-char route param cap.
+    // WHY (F1.4): Signed HMAC invite tokens (~180–280 chars) exceed Fastify's default 100-char cap.
     routerOptions: {
       maxParamLength: 512,
     },
+    // WHY (R1.3): Allow base64-encoded 2 MB raster poster image uploads with headroom.
+    bodyLimit: 4 * 1024 * 1024,
   });
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
-  // Enforce explicit CORS origin allowlist (no wildcard `*`).
   await app.register(cors, {
     origin: [...env.CORS_ORIGINS],
     methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
@@ -98,8 +94,15 @@ export async function buildServer(
 
   app.get('/health', async () => ({ status: 'ok' }));
 
+  const accessStore =
+    roomOptions?.accessStore ??
+    new RoomAccessStore(env.LIVEKIT_API_SECRET, {
+      ...(roomOptions?.now ? { now: roomOptions.now } : {}),
+    });
+
   const { privateRoomRelay } = attachRoomSocketServer(app.server, {
     corsOrigins: env.CORS_ORIGINS,
+    accessStore,
     ...(chatOptions ? { chat: chatOptions } : {}),
     ...roomOptions,
     privateRooms: {
@@ -121,8 +124,9 @@ export async function buildServer(
       },
     });
 
-  await app.register(tokenRoute, { env });
+  await app.register(tokenRoute, { env, accessStore });
   await app.register(inviteRoute, { env, inviteStore });
+  await app.register(postersRoute);
 
   return app;
 }

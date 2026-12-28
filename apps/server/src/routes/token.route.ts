@@ -10,6 +10,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { AccessToken } from 'livekit-server-sdk';
 import { z } from 'zod';
 import type { ServerEnv } from '../config/env.js';
+import type { RoomAccessStore } from '../state/roomAccessStore.js';
 
 /** LiveKit token lifetime (unit: seconds; 3600s = 1 hour). */
 export const TOKEN_TTL_SECONDS = 3600;
@@ -55,6 +56,7 @@ export const TokenResponseSchema = z.object({
 /** Options required to register the token route plugin. */
 export interface TokenRouteOptions {
   readonly env: Pick<ServerEnv, 'LIVEKIT_API_KEY' | 'LIVEKIT_API_SECRET' | 'LIVEKIT_URL'>;
+  readonly accessStore?: RoomAccessStore;
 }
 
 /**
@@ -71,11 +73,34 @@ export const tokenRoute: FastifyPluginAsync<TokenRouteOptions> = async (fastify,
         body: TokenRequestSchema,
         response: {
           200: TokenResponseSchema,
+          403: z.object({
+            statusCode: z.number(),
+            error: z.string(),
+            message: z.string(),
+          }),
+          429: z.object({
+            statusCode: z.number(),
+            error: z.string(),
+            message: z.string(),
+          }),
         },
       },
     },
-    async (request) => {
+    async (request, reply) => {
       const { roomName, identity, displayName } = request.body;
+
+      // WHY (R1.4): Enforce persistent bans and kick rejoin cooldowns before
+      // minting any LiveKit AccessToken so banned/kicked clients cannot reconnect.
+      if (options.accessStore) {
+        const check = options.accessStore.checkJoinRestriction(roomName, identity);
+        if (!check.allowed) {
+          return reply.code(check.statusCode).send({
+            statusCode: check.statusCode,
+            error: check.statusCode === 403 ? 'Forbidden' : 'Too Many Requests',
+            message: check.reason,
+          });
+        }
+      }
 
       const accessToken = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
         identity,

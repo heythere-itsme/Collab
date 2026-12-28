@@ -9,15 +9,27 @@
  */
 
 import type {
+  AuditLogEntry,
   ChatChannel,
   ChatHistoryPage,
   ChatMessage,
+  DynamicPrivateRoom,
+  Permission,
+  PosterCategory,
+  PosterItem,
   PrivateRoomActionAck,
   PrivateRoomState,
+  ReportCategory,
+  ReportEntry,
+  ReportStatus,
+  ReportTargetType,
+  RoleDefinition,
+  RoomAccessSnapshot,
   RoomJoinEvent,
   RoomLeaveEvent,
   RoomMoveEvent,
   RoomSnapshotEvent,
+  StageModState,
 } from '@collab/shared';
 import { io, type Socket } from 'socket.io-client';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
@@ -113,12 +125,33 @@ export class SocketClient {
 
     socket.on('connect', () => {
       const { localPosition } = useRoomStore.getState();
-      socket.emit('room:join', {
-        roomId,
-        userId,
-        displayName,
-        transform: { position: localPosition },
-      });
+      const storedCreatorToken =
+        typeof sessionStorage !== 'undefined'
+          ? sessionStorage.getItem(`collab:creator:${roomId}`) ?? undefined
+          : undefined;
+      socket.emit(
+        'room:join',
+        {
+          roomId,
+          userId,
+          displayName,
+          ...(storedCreatorToken ? { creatorToken: storedCreatorToken } : {}),
+          transform: { position: localPosition },
+        },
+        (ack?: { ok: boolean; error?: string; creatorToken?: string }) => {
+          if (ack && !ack.ok) {
+            useRoomStore.getState().setConnectionStatus('idle', ack.error ?? 'Unable to join room.');
+            this.disconnect();
+            return;
+          }
+          if (ack?.creatorToken) {
+            useRoomStore.getState().setCreatorToken(ack.creatorToken);
+            if (typeof sessionStorage !== 'undefined') {
+              sessionStorage.setItem(`collab:creator:${roomId}`, ack.creatorToken);
+            }
+          }
+        },
+      );
       // Fetch recent channel history on connect/reconnect for late joiners.
       for (const channel of ['global', 'announcements', 'proximity'] as const) {
         this.fetchChatHistory(channel);
@@ -229,6 +262,79 @@ export class SocketClient {
 
     socket.on('chat:pinned', (payload: { messageId: string; pinned: boolean }) => {
       useRoomStore.getState().setMessagePinned(payload.messageId, payload.pinned);
+    });
+
+    socket.on('chat:deleted', (payload: { messageId: string }) => {
+      useRoomStore.getState().markChatMessageDeleted(payload.messageId);
+    });
+
+    // R1.1 RBAC & audit events
+    socket.on('access:snapshot', (snapshot: RoomAccessSnapshot) => {
+      useRoomStore.getState().setAccessSnapshot(snapshot);
+    });
+
+    socket.on('access:creator_token', (payload: { token: string }) => {
+      useRoomStore.getState().setCreatorToken(payload.token);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(`collab:creator:${roomId}`, payload.token);
+      }
+    });
+
+    // R1.2 Dynamic private rooms
+    socket.on('private:dynamic_state', (rooms: DynamicPrivateRoom[]) => {
+      useRoomStore.getState().setDynamicPrivateRooms(rooms);
+    });
+
+    socket.on('private:chat_message', (msg: ChatMessage) => {
+      if (msg.privateRoomId) {
+        useRoomStore.getState().appendDynamicChatMessage(msg.privateRoomId, msg);
+      }
+    });
+
+    // R1.3 Posters
+    socket.on('posters:snapshot', (payload: { posters: PosterItem[] }) => {
+      useRoomStore.getState().setPosters(payload.posters);
+    });
+
+    // R1.4 Moderation & stage events
+    socket.on('mod:removed', (payload: { type: 'kick' | 'ban'; reason: string }) => {
+      useRoomStore.getState().setConnectionStatus('idle', payload.reason);
+      this.disconnect();
+    });
+
+    socket.on('mod:server_muted', (payload: { muted: boolean; reason: string }) => {
+      useRoomStore.getState().setServerMutedBanner(payload.muted ? payload.reason : null);
+    });
+
+    socket.on('mod:megaphone', (payload: { activeUserId: string | null; displayName: string }) => {
+      useRoomStore
+        .getState()
+        .setMegaphoneBanner(
+          payload.activeUserId ? { userId: payload.activeUserId, displayName: payload.displayName } : null,
+        );
+    });
+
+    socket.on('stage:state', (state: StageModState) => {
+      useRoomStore.getState().setStageModState(state);
+    });
+
+    // R1.5 Bidirectional mutual mute/block defense-in-depth audio hard mute
+    socket.on('block:state', (payload: { blockedByMe: string[]; mutuallyBlocked: string[] }) => {
+      useRoomStore.getState().setBlockState(payload.blockedByMe, payload.mutuallyBlocked);
+      const blockedSet = new Set(payload.mutuallyBlocked);
+      const { remotePeers, peerVolumes } = useRoomStore.getState();
+      for (const peerId of Object.keys(remotePeers)) {
+        if (blockedSet.has(peerId)) {
+          spatialAudioEngine.setPeerVolume(peerId, 0);
+        } else {
+          spatialAudioEngine.setPeerVolume(peerId, peerVolumes[peerId] ?? 1);
+        }
+      }
+    });
+
+    // R1.6 Moderation reports queue
+    socket.on('reports:snapshot', (payload: { reports: ReportEntry[] }) => {
+      useRoomStore.getState().setReports(payload.reports);
     });
 
     if (typeof window !== 'undefined') {
@@ -377,6 +483,223 @@ export class SocketClient {
 
   transferPrivateRoomOwnership(zoneId: string, newOwnerId: string): Promise<PrivateRoomActionAck> {
     return this.emitPrivateAction('private:transfer', { zoneId, newOwnerId });
+  }
+
+  /* ---- R1.1 RBAC & audit ---- */
+  private emitAck<T = { ok: boolean; error?: string }>(
+    event: string,
+    payload?: Record<string, unknown>,
+  ): Promise<T> {
+    const socket = this.socket;
+    if (!socket || !socket.connected) {
+      return Promise.resolve({ ok: false, error: 'Connect to a room first.' } as T);
+    }
+    return new Promise((resolve) => {
+      if (payload !== undefined) {
+        socket.emit(event, payload, (ack: T) => resolve(ack));
+      } else {
+        socket.emit(event, (ack: T) => resolve(ack));
+      }
+    });
+  }
+
+  upsertRole(role: RoleDefinition): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('roles:upsert', role as unknown as Record<string, unknown>);
+  }
+
+  deleteRole(roleId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('roles:delete', { roleId });
+  }
+
+  assignMemberRoles(targetUserId: string, roleIds: readonly string[]): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('roles:assign', { targetUserId, roleIds: [...roleIds] });
+  }
+
+  setMemberPermissionOverride(
+    targetUserId: string,
+    permission: Permission,
+    mode: 'allow' | 'deny' | 'inherit',
+  ): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('roles:override', { targetUserId, permission, mode });
+  }
+
+  transferRoomCreator(newCreatorId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('roles:transfer', { newCreatorId });
+  }
+
+  async fetchAuditLog(): Promise<AuditLogEntry[]> {
+    const res = await this.emitAck<{ ok: boolean; entries?: AuditLogEntry[] }>('audit:list');
+    const entries = res?.entries ?? [];
+    if (res?.ok) useRoomStore.getState().setAuditLog(entries);
+    return entries;
+  }
+
+  /* ---- R1.2 Dynamic private rooms ---- */
+  createDynamicPrivateRoom(payload: {
+    title: string;
+    mode: 'audio_chat' | 'chat_only';
+    inviteOnly: boolean;
+    passcode?: string;
+    capacity: number;
+  }): Promise<{ ok: boolean; privateRoomId?: string; error?: string }> {
+    return this.emitAck('private:create_dynamic', payload);
+  }
+
+  joinDynamicPrivateRoom(privateRoomId: string, passcode?: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('private:join_dynamic', { privateRoomId, ...(passcode ? { passcode } : {}) });
+  }
+
+  leaveDynamicPrivateRoom(privateRoomId: string): void {
+    this.socket?.emit('private:leave_dynamic', { privateRoomId });
+  }
+
+  inviteToDynamicPrivateRoom(privateRoomId: string, targetUserId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('private:invite_dynamic', { privateRoomId, targetUserId });
+  }
+
+  dissolveDynamicPrivateRoom(privateRoomId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('private:dissolve_dynamic', { privateRoomId });
+  }
+
+  sendDynamicPrivateChat(privateRoomId: string, body: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('private:chat_send', { privateRoomId, body });
+  }
+
+  async fetchDynamicPrivateChatHistory(privateRoomId: string): Promise<ChatMessage[]> {
+    const res = await this.emitAck<{ ok: boolean; messages?: ChatMessage[] }>('private:chat_history', {
+      privateRoomId,
+    });
+    const list = res?.messages ?? [];
+    for (const msg of list) {
+      useRoomStore.getState().appendDynamicChatMessage(privateRoomId, msg);
+    }
+    return list;
+  }
+
+  /* ---- R1.3 Posters ---- */
+  createPoster(payload: {
+    slotId: string;
+    title: string;
+    body: string;
+    category: PosterCategory;
+    accentColorToken: string;
+    imageUrl?: string;
+    isPinned?: boolean;
+    expiresInMinutes?: number;
+  }): Promise<{ ok: boolean; poster?: PosterItem; error?: string }> {
+    return this.emitAck('posters:create', payload);
+  }
+
+  updatePoster(payload: {
+    posterId: string;
+    title?: string;
+    body?: string;
+    category?: PosterCategory;
+    accentColorToken?: string;
+    imageUrl?: string;
+    isPinned?: boolean;
+  }): Promise<{ ok: boolean; poster?: PosterItem; error?: string }> {
+    return this.emitAck('posters:update', payload);
+  }
+
+  deletePoster(posterId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('posters:delete', { posterId });
+  }
+
+  /* ---- R1.4 Moderation & stage ---- */
+  kickMember(targetUserId: string, reason?: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('mod:kick', { targetUserId, ...(reason ? { reason } : {}) });
+  }
+
+  banMember(targetUserId: string, reason?: string, durationMinutes?: number): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('mod:ban', {
+      targetUserId,
+      ...(reason ? { reason } : {}),
+      ...(durationMinutes ? { durationMinutes } : {}),
+    });
+  }
+
+  unbanMember(targetUserId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('mod:unban', { targetUserId });
+  }
+
+  serverMuteMember(
+    targetUserId: string,
+    muted: boolean,
+    durationMinutes?: number,
+    reason?: string,
+  ): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('mod:server_mute', {
+      targetUserId,
+      muted,
+      ...(durationMinutes ? { durationMinutes } : {}),
+      ...(reason ? { reason } : {}),
+    });
+  }
+
+  deleteChatMessage(channel: ChatChannel, messageId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('mod:delete_message', { channel, messageId });
+  }
+
+  setChatSlowMode(seconds: number): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('mod:slow_mode', { seconds });
+  }
+
+  setMegaphoneActive(active: boolean): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('mod:megaphone', { active });
+  }
+
+  updateStageMod(payload: {
+    zoneId: string;
+    spotlightPeerId?: string | null;
+    isEntryLocked?: boolean;
+    audienceMicLocked?: boolean;
+  }): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('stage:update', payload);
+  }
+
+  raiseStageHand(zoneId: string, raise: boolean): void {
+    this.socket?.emit('stage:raise_hand', { zoneId, raise });
+  }
+
+  approveStageSpeaker(zoneId: string, targetUserId: string, approve: boolean): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('stage:approve_speaker', { zoneId, targetUserId, approve });
+  }
+
+  /* ---- R1.5 Mutual block ---- */
+  blockUser(targetUserId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('block:add', { targetUserId });
+  }
+
+  unblockUser(targetUserId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('block:remove', { targetUserId });
+  }
+
+  /* ---- R1.6 Universal reports ---- */
+  submitReport(payload: {
+    targetType: ReportTargetType;
+    targetId: string;
+    category: ReportCategory;
+    description?: string;
+    zoneId?: string | null;
+    alsoBlockUser?: boolean;
+  }): Promise<{ ok: boolean; reportId?: string; error?: string }> {
+    return this.emitAck('report:submit', payload);
+  }
+
+  async fetchReports(): Promise<ReportEntry[]> {
+    const res = await this.emitAck<{ ok: boolean; reports?: ReportEntry[] }>('report:list');
+    const reports = res?.reports ?? [];
+    if (res?.ok) useRoomStore.getState().setReports(reports);
+    return reports;
+  }
+
+  resolveReport(
+    reportId: string,
+    status: ReportStatus,
+    modNote?: string,
+  ): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('report:resolve', { reportId, status, ...(modNote ? { modNote } : {}) });
   }
 
   disconnect(): void {

@@ -24,6 +24,8 @@ export interface VideoTileItem {
   readonly cameraDenied?: boolean;
   readonly quality: 'excellent' | 'good' | 'poor' | 'unknown';
   readonly volume: number;
+  readonly roleBadgeName?: string | undefined;
+  readonly roleBadgeColor?: string | undefined;
   readonly track: RemoteVideoTrack | LocalVideoTrack | null;
 }
 
@@ -146,6 +148,14 @@ export function VideoTile({
           {item.isLocal ? ' (You)' : ''}
           {item.isScreenShare ? ' · Screen' : ''}
         </span>
+        {item.roleBadgeName && (
+          <span
+            className="font-pixel shrink-0 rounded px-1 text-[8px] font-bold text-ui-panel"
+            style={{ backgroundColor: item.roleBadgeColor ?? 'var(--color-avatar-remote)' }}
+          >
+            {item.roleBadgeName}
+          </span>
+        )}
         {item.isMuted && (
           <span aria-label="Muted" className="text-[10px] text-red-400">
             🔇

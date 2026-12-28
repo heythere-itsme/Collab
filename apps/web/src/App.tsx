@@ -13,20 +13,34 @@ import { getServerUrl } from './network/SocketClient';
 import { useRoomStore } from './store/useRoomStore';
 import { AudioResumeBanner } from './ui/AudioResumeBanner';
 import { BasicHud } from './ui/BasicHud';
+import { BlockedUsersPanel } from './ui/BlockedUsersPanel';
 import { CanvasViewport, teleportLocalAvatar } from './ui/CanvasViewport';
 import { ChatHub } from './ui/ChatHub';
 import { EmojiBurst } from './ui/EmojiBurst';
 import { LobbyScreen } from './ui/LobbyScreen';
 import { MiniMap } from './ui/MiniMap';
+import { ModerationQueueDrawer } from './ui/ModerationQueueDrawer';
+import { PosterViewerModal } from './ui/PosterViewerModal';
 import { PrivateRoomControls } from './ui/PrivateRoomControls';
+import { ReportModal } from './ui/ReportModal';
+import { RolesManagerModal } from './ui/RolesManagerModal';
 import { ScreenSharePiP } from './ui/ScreenSharePiP';
 import { TelemetryHud } from './ui/TelemetryHud';
+import { UserContextMenu } from './ui/UserContextMenu';
 import { VideoRoomOverlay } from './ui/video/VideoRoomOverlay';
 
 export function App(): ReactElement {
   const connectionStatus = useRoomStore((s) => s.connectionStatus);
   const inviteBannerError = useRoomStore((s) => s.inviteBannerError);
   const setInviteBannerError = useRoomStore((s) => s.setInviteBannerError);
+  const rolesModalOpen = useRoomStore((s) => s.rolesModalOpen);
+  const setRolesModalOpen = useRoomStore((s) => s.setRolesModalOpen);
+  const modQueueOpen = useRoomStore((s) => s.modQueueOpen);
+  const setModQueueOpen = useRoomStore((s) => s.setModQueueOpen);
+  const activeBillboardSlot = useRoomStore((s) => s.activeBillboardSlot);
+  const setActiveBillboardSlot = useRoomStore((s) => s.setActiveBillboardSlot);
+  const megaphoneBanner = useRoomStore((s) => s.megaphoneBanner);
+  const serverMutedBanner = useRoomStore((s) => s.serverMutedBanner);
   const isInRoom = connectionStatus === 'connected' || connectionStatus === 'reconnecting';
 
   useEffect(() => {
@@ -129,6 +143,34 @@ export function App(): ReactElement {
           <ChatHub />
           <ScreenSharePiP />
           <TelemetryHud />
+          <BlockedUsersPanel />
+          <UserContextMenu />
+          <ReportModal />
+          {rolesModalOpen && <RolesManagerModal onClose={() => setRolesModalOpen(false)} />}
+          {modQueueOpen && <ModerationQueueDrawer onClose={() => setModQueueOpen(false)} />}
+          {activeBillboardSlot && (
+            <PosterViewerModal
+              slot={activeBillboardSlot}
+              onClose={() => setActiveBillboardSlot(null)}
+            />
+          )}
+          {megaphoneBanner && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pixel-panel fixed top-14 left-1/2 z-40 -translate-x-1/2 rounded-xl border-ui-amber bg-ui-amber-bg px-4 py-1.5 text-xs font-bold text-ui-amber"
+            >
+              Town Hall Announcement · {megaphoneBanner.displayName} is speaking
+            </div>
+          )}
+          {serverMutedBanner && (
+            <div
+              role="alert"
+              className="pixel-panel fixed bottom-16 left-1/2 z-40 -translate-x-1/2 rounded-xl border-ui-danger bg-ui-danger/20 px-4 py-1.5 text-xs font-semibold text-ui-danger-soft"
+            >
+              Server-muted: {serverMutedBanner}
+            </div>
+          )}
           <VideoRoomOverlay />
         </>
       )}

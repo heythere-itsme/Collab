@@ -224,6 +224,8 @@ export const ChatPayloadSchema = z.object({
   mentions: z.array(z.string().min(1).max(64)).default([]),
   mentionAll: z.boolean().optional(),
   pinned: z.boolean().optional(),
+  deletedByMod: z.boolean().optional(),
+  privateRoomId: z.string().min(1).nullable().optional(),
   replyToId: z.string().min(1).optional(),
   replyPreview: z.string().max(120).optional(),
   coordinates: CoordinatesSchema.optional(),
@@ -415,3 +417,242 @@ export const RoomEventSchema = z.discriminatedUnion('type', [
 
 /** Inferred discriminated union of all room events. */
 export type RoomEvent = z.infer<typeof RoomEventSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*                 R1.1 — Creator-Only RBAC, Roles & Audit Log                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Complete union of delegated room abilities enforced authoritatively server-side.
+ */
+export const PermissionSchema = z.enum([
+  'create_private_room',
+  'manage_posters',
+  'kick_member',
+  'server_mute_member',
+  'moderate_chat',
+  'manage_announcements',
+  'host_stage_events',
+  'manage_invites',
+  'remove_any_poster',
+  'view_reports_and_modlog',
+  'broadcast_megaphone',
+  'ban_member',
+]);
+
+/** Inferred permission union type. */
+export type Permission = z.infer<typeof PermissionSchema>;
+
+/** Ordered list of every supported permission for UI checkboxes & validation. */
+export const ALL_PERMISSIONS: readonly Permission[] = PermissionSchema.options;
+
+/** Schema for a customizable room role backed by `colors.config.ts` badge tokens. */
+export const RoleDefinitionSchema = z.object({
+  roleId: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(32),
+  badgeColorToken: z.string().trim().min(1).max(32),
+  permissions: z.array(PermissionSchema),
+  priority: z.number().int().min(0).max(1000),
+  isSystem: z.boolean().optional(),
+});
+
+/** Inferred role definition type. */
+export type RoleDefinition = z.infer<typeof RoleDefinitionSchema>;
+
+/** Per-member role assignments and direct Creator-managed permission overrides. */
+export const MemberAccessStateSchema = z.object({
+  userId: z.string().min(1),
+  roleIds: z.array(z.string().min(1)),
+  allowOverrides: z.array(PermissionSchema),
+  denyOverrides: z.array(PermissionSchema),
+  effectivePermissions: z.array(PermissionSchema),
+  highestPriority: z.number().int().min(0),
+  isCreator: z.boolean(),
+});
+
+/** Inferred member access state type. */
+export type MemberAccessState = z.infer<typeof MemberAccessStateSchema>;
+
+/** Append-only audit trail entry recording privileged room actions. */
+export const AuditLogEntrySchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  actorId: z.string().min(1),
+  actorName: z.string().min(1),
+  action: z.string().min(1),
+  targetId: z.string().optional(),
+  details: z.string().max(400).optional(),
+  timestamp: z.number().int().nonnegative(),
+});
+
+/** Inferred audit trail entry type. */
+export type AuditLogEntry = z.infer<typeof AuditLogEntrySchema>;
+
+/** Snapshot of room Creator, role definitions, member access, and server mute flags. */
+export const RoomAccessSnapshotSchema = z.object({
+  roomId: z.string().min(1),
+  creatorId: z.string().min(1).nullable(),
+  roles: z.array(RoleDefinitionSchema),
+  members: z.record(z.string(), MemberAccessStateSchema),
+  serverMuted: z.record(
+    z.string(),
+    z.object({
+      mutedBy: z.string(),
+      mutedAt: z.number().int().nonnegative(),
+      expiresAt: z.number().int().nonnegative().nullable(),
+      reason: z.string().max(200).optional(),
+    }),
+  ),
+  bans: z
+    .array(
+      z.object({
+        userId: z.string(),
+        bannedBy: z.string(),
+        reason: z.string().max(200).optional(),
+        bannedAt: z.number().int().nonnegative(),
+        expiresAt: z.number().int().nonnegative().nullable(),
+      }),
+    )
+    .optional(),
+  chatSlowModeSeconds: z.number().int().min(0).max(120).optional(),
+  megaphoneActiveUserId: z.string().nullable().optional(),
+});
+
+/** Inferred room access snapshot type. */
+export type RoomAccessSnapshot = z.infer<typeof RoomAccessSnapshotSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*              R1.2 — Dynamic Isolated Private Chat & Audio Rooms            */
+/* -------------------------------------------------------------------------- */
+
+export const DynamicPrivateRoomModeSchema = z.enum(['audio_chat', 'chat_only']);
+export type DynamicPrivateRoomMode = z.infer<typeof DynamicPrivateRoomModeSchema>;
+
+export const DynamicPrivateRoomSchema = z.object({
+  privateRoomId: z.string().min(1).max(64),
+  roomId: z.string().min(1),
+  title: z.string().trim().min(1).max(64),
+  hostId: z.string().min(1),
+  mode: DynamicPrivateRoomModeSchema,
+  inviteOnly: z.boolean(),
+  hasPasscode: z.boolean(),
+  capacity: z.number().int().min(2).max(50),
+  memberIds: z.array(z.string()),
+  invitedUserIds: z.array(z.string()),
+  pendingKnocks: z.array(KnockRequestSchema),
+  occupantCount: z.number().int().nonnegative(),
+  createdAt: z.number().int().nonnegative(),
+});
+
+export type DynamicPrivateRoom = z.infer<typeof DynamicPrivateRoomSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*          R1.3 — Designated Wall Posters & Information Billboards           */
+/* -------------------------------------------------------------------------- */
+
+export const BillboardSurfaceSchema = z.enum(['wall', 'easel', 'digital_screen']);
+export type BillboardSurface = z.infer<typeof BillboardSurfaceSchema>;
+
+export const BillboardSlotSchema = z.object({
+  slotId: z.string().min(1).max(64),
+  label: z.string().min(1).max(64),
+  worldX: z.number().finite(),
+  worldY: z.number().finite(),
+  width: z.number().positive(),
+  height: z.number().positive(),
+  surface: BillboardSurfaceSchema,
+  maxPosters: z.number().int().min(1).max(10).default(4),
+  orientation: z.enum(['south', 'east', 'west', 'north']).default('south'),
+});
+
+export type BillboardSlot = z.infer<typeof BillboardSlotSchema>;
+
+export const PosterCategorySchema = z.enum(['info', 'event', 'rules', 'menu', 'urgent']);
+export type PosterCategory = z.infer<typeof PosterCategorySchema>;
+
+export const PosterItemSchema = z.object({
+  posterId: z.string().min(1),
+  roomId: z.string().min(1),
+  slotId: z.string().min(1).max(64),
+  authorId: z.string().min(1),
+  authorName: z.string().min(1).max(64),
+  title: z.string().trim().min(1).max(80),
+  body: z.string().trim().min(1).max(1500),
+  category: PosterCategorySchema,
+  accentColorToken: z.string().min(1).max(32),
+  imageUrl: z.string().max(300).optional(),
+  isPinned: z.boolean().default(false),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+  expiresAt: z.number().int().nonnegative().nullable().default(null),
+});
+
+export type PosterItem = z.infer<typeof PosterItemSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*            R1.4 — Video Stage Moderation & Raise-Hand Controls             */
+/* -------------------------------------------------------------------------- */
+
+export const StageModStateSchema = z.object({
+  zoneId: z.string().min(1),
+  spotlightPeerId: z.string().nullable(),
+  isEntryLocked: z.boolean(),
+  audienceMicLocked: z.boolean(),
+  raisedHands: z.array(
+    z.object({
+      userId: z.string().min(1),
+      displayName: z.string().min(1),
+      requestedAt: z.number().int().nonnegative(),
+    }),
+  ),
+  approvedSpeakers: z.array(z.string().min(1)),
+});
+
+export type StageModState = z.infer<typeof StageModStateSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*                 R1.6 — Universal Reporting & Moderation Queue              */
+/* -------------------------------------------------------------------------- */
+
+export const ReportTargetTypeSchema = z.enum(['user', 'chat_message', 'poster']);
+export type ReportTargetType = z.infer<typeof ReportTargetTypeSchema>;
+
+export const ReportCategorySchema = z.enum([
+  'harassment',
+  'spam',
+  'inappropriate_content',
+  'audio_disruption',
+  'impersonation',
+  'other',
+]);
+export type ReportCategory = z.infer<typeof ReportCategorySchema>;
+
+export const ReportStatusSchema = z.enum(['open', 'reviewing', 'resolved', 'dismissed']);
+export type ReportStatus = z.infer<typeof ReportStatusSchema>;
+
+export const ReportEntrySchema = z.object({
+  reportId: z.string().min(1),
+  roomId: z.string().min(1),
+  reporterId: z.string().min(1),
+  reporterName: z.string().min(1),
+  targetType: ReportTargetTypeSchema,
+  targetId: z.string().min(1),
+  targetOwnerId: z.string().optional(),
+  category: ReportCategorySchema,
+  description: z.string().max(500).optional(),
+  zoneId: z.string().nullable(),
+  evidenceSnapshot: z.object({
+    title: z.string().optional(),
+    body: z.string().optional(),
+    authorName: z.string().optional(),
+    imageUrl: z.string().optional(),
+    capturedAt: z.number().int().nonnegative(),
+  }),
+  status: ReportStatusSchema,
+  modNote: z.string().max(400).optional(),
+  resolvedBy: z.string().optional(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export type ReportEntry = z.infer<typeof ReportEntrySchema>;

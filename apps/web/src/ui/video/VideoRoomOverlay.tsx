@@ -11,7 +11,10 @@
  */
 
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { COLORS, type ColorTokenKey } from '../../config/colors.config';
 import { liveKitManager } from '../../network/LiveKitManager';
+import { socketClient } from '../../network/SocketClient';
+import { getMemberHighestBadge, useHasPermission } from '../../store/usePermissions';
 import { useRoomStore } from '../../store/useRoomStore';
 import { VideoControlBar } from './VideoControlBar';
 import { VideoParticipantList } from './VideoParticipantList';
@@ -45,12 +48,28 @@ export function VideoRoomOverlay(): ReactElement | null {
   const activeSpeakers = useRoomStore((s) => s.activeSpeakers);
   const peerVolumes = useRoomStore((s) => s.peerVolumes);
   const isDemoMode = useRoomStore((s) => s.isDemoMode);
+  const accessSnapshot = useRoomStore((s) => s.accessSnapshot);
+  const stageModStates = useRoomStore((s) => s.stageModStates);
+  const canHostStage = useHasPermission('host_stage_events');
   const setMinimized = useRoomStore((s) => s.setVideoCallMinimized);
   const setLayoutMode = useRoomStore((s) => s.setVideoLayoutMode);
 
   const [pinnedTileId, setPinnedTileId] = useState<string | null>(null);
   const [showParticipants, setShowParticipants] = useState(false);
   const [page, setPage] = useState(0);
+
+  const activeStageMod = activeVideoZoneId ? stageModStates[activeVideoZoneId] : undefined;
+  const handRaised = Boolean(activeStageMod?.raisedHands.some((h) => h.userId === identity));
+
+  const badgePropsFor = (peerId: string): { roleBadgeName?: string; roleBadgeColor?: string } => {
+    const badge = getMemberHighestBadge(accessSnapshot, peerId);
+    if (!badge) return {};
+    const color =
+      badge.badgeColorToken in COLORS
+        ? COLORS[badge.badgeColorToken as ColorTokenKey].hex
+        : COLORS.avatarRemote.hex;
+    return { roleBadgeName: badge.name, roleBadgeColor: color };
+  };
 
   const localVideoZone = useMemo(
     () =>
@@ -82,6 +101,7 @@ export function VideoRoomOverlay(): ReactElement | null {
       cameraDenied,
       quality: localCam?.quality ?? 'excellent',
       volume: 1,
+      ...badgePropsFor(identity),
       track: localCam?.track ?? null,
     });
 
@@ -99,6 +119,7 @@ export function VideoRoomOverlay(): ReactElement | null {
         isPinned: pinnedTileId === `cam:${peer.userId}`,
         quality: cam?.quality ?? 'good',
         volume: peerVolumes[peer.userId] ?? 1,
+        ...badgePropsFor(peer.userId),
         track: cam?.track ?? null,
       });
     }
@@ -117,12 +138,14 @@ export function VideoRoomOverlay(): ReactElement | null {
         isPinned: pinnedTileId === id,
         quality: 'excellent',
         volume: peerVolumes[share.peerId] ?? 1,
+        ...badgePropsFor(share.peerId),
         track: share.track,
       });
     }
 
     return items;
   }, [
+    accessSnapshot,
     activeSpeakers,
     activeVideoZoneId,
     cameraDenied,
@@ -226,7 +249,13 @@ export function VideoRoomOverlay(): ReactElement | null {
   const pagedTiles = allTiles.slice(safePage * TILES_PER_PAGE, (safePage + 1) * TILES_PER_PAGE);
   const spotlightTile =
     layoutMode === 'spotlight'
-      ? allTiles.find((t) => t.id === pinnedTileId) ?? allTiles.find((t) => t.isScreenShare) ?? allTiles[0] ?? null
+      ? allTiles.find((t) => t.id === pinnedTileId) ??
+        (activeStageMod?.spotlightPeerId
+          ? allTiles.find((t) => t.peerId === activeStageMod.spotlightPeerId)
+          : null) ??
+        allTiles.find((t) => t.isScreenShare) ??
+        allTiles[0] ??
+        null
       : null;
   const filmstripTiles = spotlightTile ? allTiles.filter((t) => t.id !== spotlightTile.id) : [];
 
@@ -238,22 +267,125 @@ export function VideoRoomOverlay(): ReactElement | null {
       data-ui-overlay="true"
       className="fixed inset-0 z-30 flex flex-col gap-3 bg-ui-panel p-4 text-ui-text"
     >
-      <header className="flex items-center justify-between border-b-2 border-ui-border pb-2 text-xs">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-ui-border pb-2 text-xs">
         <div className="flex items-center gap-2">
           <span className="h-2.5 w-2.5 rounded-full bg-zone-highlight" />
           <h2 className="text-sm font-bold">{activeZoneLabel}</h2>
           <span className="font-pixel rounded border border-ui-border bg-ui-surface px-2 py-0.5 text-[10px] text-ui-text-muted">
             Spatial Audio Bypassed · 20kHz
           </span>
+          {activeStageMod?.isEntryLocked && (
+            <span className="font-pixel rounded border border-ui-amber/60 bg-ui-amber-bg px-1.5 py-0.5 text-[9px] text-ui-amber">
+              Locked
+            </span>
+          )}
+          {activeStageMod?.audienceMicLocked && (
+            <span className="font-pixel rounded border border-avatar-remote/60 bg-avatar-remote/15 px-1.5 py-0.5 text-[9px] text-avatar-remote">
+              Mic-locked
+            </span>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={() => setMinimized(true)}
-          className="pixel-btn rounded-lg bg-ui-surface-alt px-3 py-1 font-medium text-ui-text focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none"
-        >
-          Minimize to Map
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => socketClient.raiseStageHand(activeVideoZoneId, !handRaised)}
+            className={`pixel-btn rounded-lg px-2.5 py-1 text-[11px] font-semibold focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none ${
+              handRaised ? 'border-ui-amber bg-ui-amber-bg text-ui-amber' : 'bg-ui-surface-alt text-ui-text'
+            }`}
+          >
+            {handRaised ? 'Lower Hand' : 'Raise Hand'}
+          </button>
+          {canHostStage && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  void socketClient.updateStageMod({
+                    zoneId: activeVideoZoneId,
+                    isEntryLocked: !activeStageMod?.isEntryLocked,
+                  })
+                }
+                className="pixel-btn rounded-lg bg-ui-surface-alt px-2.5 py-1 text-[11px] text-ui-text"
+              >
+                {activeStageMod?.isEntryLocked ? 'Unlock Stage' : 'Lock Stage'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void socketClient.updateStageMod({
+                    zoneId: activeVideoZoneId,
+                    audienceMicLocked: !activeStageMod?.audienceMicLocked,
+                  })
+                }
+                className="pixel-btn rounded-lg bg-ui-surface-alt px-2.5 py-1 text-[11px] text-ui-text"
+              >
+                {activeStageMod?.audienceMicLocked ? 'Unlock Mics' : 'Mute Audience'}
+              </button>
+              {spotlightTile && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void socketClient.updateStageMod({
+                      zoneId: activeVideoZoneId,
+                      spotlightPeerId:
+                        activeStageMod?.spotlightPeerId === spotlightTile.peerId
+                          ? null
+                          : spotlightTile.peerId,
+                    })
+                  }
+                  className="pixel-btn rounded-lg border-avatar-local bg-avatar-local/20 px-2.5 py-1 text-[11px] font-semibold text-avatar-local"
+                >
+                  {activeStageMod?.spotlightPeerId === spotlightTile.peerId
+                    ? 'Clear Global Spotlight'
+                    : 'Spotlight For All'}
+                </button>
+              )}
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => setMinimized(true)}
+            className="pixel-btn rounded-lg bg-ui-surface-alt px-3 py-1 font-medium text-ui-text focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none"
+          >
+            Minimize to Map
+          </button>
+        </div>
       </header>
+
+      {canHostStage && activeStageMod && activeStageMod.raisedHands.length > 0 && (
+        <div
+          aria-label="Raised hands queue"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-ui-amber/50 bg-ui-amber-bg px-3 py-1.5 text-[11px] text-ui-amber"
+        >
+          <span className="font-bold">Raised Hands ({activeStageMod.raisedHands.length}):</span>
+          {activeStageMod.raisedHands.map((entry) => (
+            <span
+              key={entry.userId}
+              className="flex items-center gap-1 rounded bg-ui-panel px-2 py-0.5 text-ui-text"
+            >
+              <span>{entry.displayName}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  void socketClient.approveStageSpeaker(activeVideoZoneId, entry.userId, true)
+                }
+                className="rounded bg-zone-highlight px-1.5 text-[10px] font-bold text-ui-panel"
+              >
+                Approve
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void socketClient.approveStageSpeaker(activeVideoZoneId, entry.userId, false)
+                }
+                className="rounded bg-ui-surface-alt px-1.5 text-[10px]"
+              >
+                Lower
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden">

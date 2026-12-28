@@ -74,6 +74,10 @@ export interface ChatSocketOptions {
   readonly mentionAllCooldownMs?: number;
   readonly allowMentionAll?: (roomId: string, userId: string) => boolean;
   readonly isAuthorizedForPrivateZone?: (roomId: string, zoneId: string, userId: string) => boolean;
+  readonly isMutuallyBlocked?: (roomId: string, userA: string, userB: string) => boolean;
+  readonly getSlowModeSeconds?: (roomId: string) => number;
+  readonly canPostAnnouncement?: (roomId: string, userId: string) => boolean;
+  readonly isDynamicRoomMember?: (roomId: string, privateRoomId: string, userId: string) => boolean;
   readonly now?: () => number;
 }
 
@@ -334,6 +338,8 @@ export interface ProximityChatRelay {
     },
   ) => ChatSendAck;
   readonly cleanupSocket: (socketId: string) => void;
+  readonly deleteMessageById: (roomId: string, channel: string, messageId: string) => boolean;
+  readonly findMessageById: (roomId: string, messageId: string) => ChatMessage | null;
 }
 
 /**
@@ -354,9 +360,11 @@ export function createProximityChatRelay(
   const now = options.now ?? (() => Date.now());
 
   const messageTimestamps = new Map<string, number[]>();
+  const lastSlowModeAt = new Map<string, number>();
   const lastMentionAllAt = new Map<string, number>();
   // Ring buffers keyed by `${roomId}::${channel}::${privateZoneId ?? ''}`
   const histories = new Map<string, ChatMessage[]>();
+  const dynamicHistories = new Map<string, ChatMessage[]>();
 
   const bufferKey = (roomId: string, channel: ChatChannel, zoneId: string | null): string =>
     `${roomId}::${channel}::${channel === 'private_room' ? (zoneId ?? 'none') : ''}`;
@@ -422,6 +430,24 @@ export function createProximityChatRelay(
     const senderPos = sender.transform.position;
     const senderZone = findServerZone(senderPos, zones);
     const channel: ChatChannel = opts.channel ?? 'proximity';
+
+    const slowModeSec = options.getSlowModeSeconds?.(membership.roomId) ?? 0;
+    if (slowModeSec > 0) {
+      const prev = lastSlowModeAt.get(membership.userId) ?? 0;
+      if (timestamp - prev < slowModeSec * 1000) {
+        const wait = Math.ceil((slowModeSec * 1000 - (timestamp - prev)) / 1000);
+        return { ok: false, error: `Slow mode active. Wait ${wait}s.` };
+      }
+      lastSlowModeAt.set(membership.userId, timestamp);
+    }
+
+    if (
+      channel === 'announcements' &&
+      options.canPostAnnouncement &&
+      !options.canPostAnnouncement(membership.roomId, membership.userId)
+    ) {
+      return { ok: false, error: 'Missing manage_announcements permission.' };
+    }
 
     if (channel === 'private_room') {
       if (!senderZone) {
@@ -510,6 +536,12 @@ export function createProximityChatRelay(
 
       const recipient = roomMembers.get(candidateMembership.userId);
       if (!recipient) continue;
+
+      // WHY (R1.5): Bidirectional mutual block suppresses chat delivery,
+      // mentions, and replies in BOTH directions at the server before emit.
+      if (options.isMutuallyBlocked?.(membership.roomId, sender.userId, candidateMembership.userId)) {
+        continue;
+      }
 
       if (channel === 'global' || channel === 'announcements') {
         io.to(candidateSocketId).emit('chat:message', message);
@@ -607,7 +639,10 @@ export function createProximityChatRelay(
           return;
         }
 
-        const list = getHistory(membership.roomId, channel, currentZone);
+        const list = getHistory(membership.roomId, channel, currentZone).filter(
+          (msg) =>
+            !options.isMutuallyBlocked?.(membership.roomId, membership.userId, msg.senderId),
+        );
         const endIndex = before
           ? Math.max(
               0,
@@ -624,6 +659,107 @@ export function createProximityChatRelay(
           messages: slice,
           nextCursor,
         });
+      },
+    );
+
+    // R1.2: Dedicated isolated chat channel for dynamic private rooms (`private:<privateRoomId>`).
+    socket.on(
+      'private:chat_send',
+      (
+        rawPayload: unknown,
+        ack?: (res: ChatSendAck & { message?: ChatMessage }) => void,
+      ) => {
+        const membership = memberships.get(socket.id);
+        const parsed = z
+          .object({
+            privateRoomId: z.string().trim().min(1).max(64),
+            body: z.string().min(1).max(MAX_CHAT_MESSAGE_LENGTH * 2),
+          })
+          .safeParse(rawPayload);
+        if (!membership || !parsed.success) {
+          ack?.({ ok: false, error: 'Invalid private room chat payload.' });
+          return;
+        }
+        if (
+          !options.isDynamicRoomMember?.(
+            membership.roomId,
+            parsed.data.privateRoomId,
+            membership.userId,
+          )
+        ) {
+          ack?.({ ok: false, error: 'You are not a member of this private room.' });
+          return;
+        }
+        const sender = rooms.get(membership.roomId)?.get(membership.userId);
+        const cleanBody = sanitizeChatBody(parsed.data.body);
+        if (!sender || !cleanBody) {
+          ack?.({ ok: false, error: 'Message cannot be empty.' });
+          return;
+        }
+        const ts = now();
+        const msg: ChatMessage = {
+          id: randomUUID(),
+          roomId: membership.roomId,
+          senderId: sender.userId,
+          senderName: sender.displayName,
+          scope: 'private_room',
+          channel: 'private_room',
+          body: cleanBody,
+          privateRoomId: parsed.data.privateRoomId,
+          tags: extractHashtags(cleanBody),
+          mentions: extractMentions(cleanBody).mentions,
+          sentAt: ts,
+        };
+        const key = `${membership.roomId}::dyn::${parsed.data.privateRoomId}`;
+        let list = dynamicHistories.get(key);
+        if (!list) {
+          list = [];
+          dynamicHistories.set(key, list);
+        }
+        list.push(msg);
+        if (list.length > MAX_HISTORY_PER_CHANNEL) list.splice(0, list.length - MAX_HISTORY_PER_CHANNEL);
+
+        for (const [candidateSocketId, candidate] of memberships) {
+          if (candidate.roomId !== membership.roomId) continue;
+          if (!options.isDynamicRoomMember?.(candidate.roomId, parsed.data.privateRoomId, candidate.userId)) {
+            continue;
+          }
+          if (
+            candidate.userId !== sender.userId &&
+            options.isMutuallyBlocked?.(membership.roomId, sender.userId, candidate.userId)
+          ) {
+            continue;
+          }
+          io.to(candidateSocketId).emit('private:chat_message', msg);
+        }
+        ack?.({ ok: true, messageId: msg.id, message: msg });
+      },
+    );
+
+    socket.on(
+      'private:chat_history',
+      (rawPayload: unknown, ack?: (res: { ok: boolean; messages: ChatMessage[]; error?: string }) => void) => {
+        const membership = memberships.get(socket.id);
+        const parsed = z.object({ privateRoomId: z.string().trim().min(1).max(64) }).safeParse(rawPayload);
+        if (!membership || !parsed.success) {
+          ack?.({ ok: false, messages: [], error: 'Invalid private room history request.' });
+          return;
+        }
+        if (
+          !options.isDynamicRoomMember?.(
+            membership.roomId,
+            parsed.data.privateRoomId,
+            membership.userId,
+          )
+        ) {
+          ack?.({ ok: false, messages: [], error: 'Unauthorized private room.' });
+          return;
+        }
+        const key = `${membership.roomId}::dyn::${parsed.data.privateRoomId}`;
+        const list = (dynamicHistories.get(key) ?? []).filter(
+          (msg) => !options.isMutuallyBlocked?.(membership.roomId, membership.userId, msg.senderId),
+        );
+        ack?.({ ok: true, messages: list });
       },
     );
 
@@ -665,9 +801,41 @@ export function createProximityChatRelay(
     );
   };
 
+  const deleteMessageById = (roomId: string, channel: string, messageId: string): boolean => {
+    for (const [key, list] of histories) {
+      if (!key.startsWith(`${roomId}::${channel}::`)) continue;
+      const idx = list.findIndex((m) => m.id === messageId);
+      if (idx !== -1 && list[idx]) {
+        list[idx] = {
+          ...list[idx],
+          body: 'Message removed by moderator',
+          deletedByMod: true,
+        };
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const findMessageById = (roomId: string, messageId: string): ChatMessage | null => {
+    for (const [key, list] of histories) {
+      if (!key.startsWith(`${roomId}::`)) continue;
+      const match = list.find((m) => m.id === messageId);
+      if (match) return match;
+    }
+    for (const [key, list] of dynamicHistories) {
+      if (!key.startsWith(`${roomId}::`)) continue;
+      const match = list.find((m) => m.id === messageId);
+      if (match) return match;
+    }
+    return null;
+  };
+
   return {
     registerSocket,
     deliverChat,
     cleanupSocket,
+    deleteMessageById,
+    findMessageById,
   };
 }

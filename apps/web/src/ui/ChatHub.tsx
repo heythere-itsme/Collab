@@ -22,6 +22,7 @@ import {
   type ReactNode,
 } from 'react';
 import { socketClient } from '../network/SocketClient';
+import { getMemberHighestBadge, useHasPermission } from '../store/usePermissions';
 import { useRoomStore } from '../store/useRoomStore';
 
 const FOCUS_RING =
@@ -161,6 +162,10 @@ export function ChatHub(): ReactElement {
   const displayName = useRoomStore((s) => s.displayName);
   const remotePeers = useRoomStore((s) => s.remotePeers);
   const peerZones = useRoomStore((s) => s.peerZones);
+  const accessSnapshot = useRoomStore((s) => s.accessSnapshot);
+  const setContextMenuTarget = useRoomStore((s) => s.setContextMenuTarget);
+  const setReportModalTarget = useRoomStore((s) => s.setReportModalTarget);
+  const canModerateChat = useHasPermission('moderate_chat');
   const channel = useRoomStore((s) => s.chatChannel);
   const open = useRoomStore((s) => s.chatDrawerOpen);
   const unreadCounts = useRoomStore((s) => s.unreadCounts);
@@ -537,11 +542,36 @@ export function ChatHub(): ReactElement {
                 }`}
               >
                 <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px]">
-                  <span className="font-semibold text-slate-300">
+                  <span className="flex items-center gap-1 font-semibold text-ui-text">
                     {msg.pinned ? '📌 ' : ''}
-                    {isSelf ? 'You' : msg.senderName}
+                    {isSelf ? (
+                      'You'
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(ev) =>
+                          setContextMenuTarget({
+                            userId: msg.senderId,
+                            displayName: msg.senderName,
+                            x: ev.clientX,
+                            y: ev.clientY,
+                          })
+                        }
+                        className="hover:underline"
+                      >
+                        {msg.senderName}
+                      </button>
+                    )}
+                    {(() => {
+                      const badge = getMemberHighestBadge(accessSnapshot, msg.senderId);
+                      return badge ? (
+                        <span className="font-pixel rounded bg-avatar-local/20 px-1 text-[8px] text-avatar-local">
+                          {badge.name}
+                        </span>
+                      ) : null;
+                    })()}
                   </span>
-                  <div className="flex items-center gap-1.5 text-slate-400">
+                  <div className="flex items-center gap-1.5 text-ui-text-muted">
                     <button
                       type="button"
                       onClick={() => setReplyTo(msg)}
@@ -549,6 +579,30 @@ export function ChatHub(): ReactElement {
                     >
                       Reply
                     </button>
+                    {!isSelf && !msg.deletedByMod && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReportModalTarget({
+                            targetType: 'chat_message',
+                            targetId: msg.id,
+                            label: `${msg.senderName}: ${msg.body.slice(0, 32)}`,
+                          })
+                        }
+                        className="hover:text-ui-amber"
+                      >
+                        Report
+                      </button>
+                    )}
+                    {canModerateChat && !msg.deletedByMod && (
+                      <button
+                        type="button"
+                        onClick={() => void socketClient.deleteChatMessage(channel, msg.id)}
+                        className="hover:text-ui-danger-soft"
+                      >
+                        Del
+                      </button>
+                    )}
                     {(channel === 'global' || channel === 'announcements') && isSelf && (
                       <button
                         type="button"

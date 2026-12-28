@@ -13,6 +13,8 @@ import type { ReactElement } from 'react';
 import { ZOOM_STEPS } from '../engine/canvas/StageManager';
 import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
+import { socketClient } from '../network/SocketClient';
+import { useHasPermission, useIsRoomCreator } from '../store/usePermissions';
 import { useRoomStore } from '../store/useRoomStore';
 import { ShareButton } from './ShareButton';
 
@@ -34,6 +36,17 @@ export function BasicHud(): ReactElement {
   const toggleAudioRadius = useRoomStore((s) => s.toggleAudioRadius);
   const toggleTelemetry = useRoomStore((s) => s.toggleTelemetry);
   const setCameraZoom = useRoomStore((s) => s.setCameraZoom);
+  const placePosterMode = useRoomStore((s) => s.placePosterMode);
+  const setPlacePosterMode = useRoomStore((s) => s.setPlacePosterMode);
+  const setRolesModalOpen = useRoomStore((s) => s.setRolesModalOpen);
+  const setModQueueOpen = useRoomStore((s) => s.setModQueueOpen);
+  const modQueueOpen = useRoomStore((s) => s.modQueueOpen);
+  const openReportCount = useRoomStore((s) => s.reports.filter((r) => r.status === 'open').length);
+  const megaphoneActive = useRoomStore((s) => s.megaphoneBanner?.userId === s.identity);
+  const isCreator = useIsRoomCreator();
+  const canViewMod = useHasPermission('view_reports_and_modlog');
+  const canManagePosters = useHasPermission('manage_posters');
+  const canMegaphone = useHasPermission('broadcast_megaphone');
 
   const handleToggleMute = (): void => {
     void liveKitManager.toggleMute();
@@ -150,6 +163,55 @@ export function BasicHud(): ReactElement {
         </button>
 
         <ShareButton />
+
+        {!isDemoMode && canManagePosters && (
+          <button
+            type="button"
+            onClick={() => setPlacePosterMode(!placePosterMode)}
+            aria-pressed={placePosterMode}
+            className={`pixel-btn rounded-lg px-2 py-1 font-medium ${FOCUS_RING} ${
+              placePosterMode
+                ? 'border-zone-highlight bg-zone-highlight/20 text-zone-highlight'
+                : 'bg-ui-control-idle text-ui-text-muted'
+            }`}
+          >
+            Place Poster
+          </button>
+        )}
+
+        {!isDemoMode && canMegaphone && (
+          <button
+            type="button"
+            onClick={() => void socketClient.setMegaphoneActive(!megaphoneActive)}
+            aria-pressed={megaphoneActive}
+            className={`pixel-btn rounded-lg px-2 py-1 font-medium ${FOCUS_RING} ${
+              megaphoneActive
+                ? 'border-ui-amber bg-ui-amber text-ui-panel'
+                : 'bg-ui-control-idle text-ui-text-muted'
+            }`}
+          >
+            Megaphone
+          </button>
+        )}
+
+        {!isDemoMode && (isCreator || canViewMod) && (
+          <>
+            <button
+              type="button"
+              onClick={() => setRolesModalOpen(true)}
+              className={`pixel-btn rounded-lg bg-ui-control-idle px-2 py-1 font-medium text-avatar-local ${FOCUS_RING}`}
+            >
+              Roles
+            </button>
+            <button
+              type="button"
+              onClick={() => setModQueueOpen(!modQueueOpen)}
+              className={`pixel-btn rounded-lg bg-ui-control-idle px-2 py-1 font-medium text-ui-amber ${FOCUS_RING}`}
+            >
+              Queue{openReportCount > 0 ? ` (${openReportCount})` : ''}
+            </button>
+          </>
+        )}
 
         <button
           type="button"

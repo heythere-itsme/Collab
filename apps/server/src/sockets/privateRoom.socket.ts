@@ -9,13 +9,16 @@
  */
 
 import {
+  DynamicPrivateRoomModeSchema,
   InvitePayloadSchema,
   type DoorCollider,
+  type DynamicPrivateRoom,
   type KnockRequest,
   type PrivateRoomActionAck,
   type PrivateRoomState,
   type RoomMember,
 } from '@collab/shared';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,7 +81,11 @@ export interface PrivateRoomRelayOptions {
   readonly zones?: readonly ServerZoneDefinition[];
   readonly knockCooldownMs?: number;
   readonly ownerGraceMs?: number;
+  readonly emptyDynamicGraceMs?: number;
   readonly now?: () => number;
+  readonly canCreateDynamicRoom?: (roomId: string, userId: string) => boolean;
+  readonly isMutuallyBlocked?: (roomId: string, userA: string, userB: string) => boolean;
+  readonly onAudit?: (roomId: string, actorId: string, actorName: string, action: string, targetId?: string, details?: string) => void;
   readonly livekit?: {
     readonly url?: string;
     readonly apiKey?: string;
@@ -224,9 +231,12 @@ export interface PrivateRoomRelay {
     pos: { x: number; y: number },
   ) => { readonly allowed: boolean; readonly position: { readonly x: number; readonly y: number }; readonly rejectedZoneId?: string };
   readonly isAuthorizedForZone: (roomId: string, zoneId: string, userId: string) => boolean;
+  readonly isDynamicRoomMember: (roomId: string, privateRoomId: string, userId: string) => boolean;
   readonly getPrivateZoneOfUser: (roomId: string, userId: string) => string | null;
   readonly getAuthorizedOccupants: (roomId: string, zoneId: string) => readonly string[];
   readonly grantInviteAccess: (roomId: string, zoneId: string, userId: string) => void;
+  readonly syncIsolation: (roomId: string) => void;
+  readonly isolation: LiveKitIsolationService;
   readonly dispose: () => void;
 }
 
@@ -257,6 +267,25 @@ export function createPrivateRoomRelay(
 
   const acls = new Map<string, InternalPrivateRoomAcl>();
   const knockTimestamps = new Map<string, number>();
+  const dynamicRooms = new Map<
+    string,
+    {
+      readonly privateRoomId: string;
+      readonly roomId: string;
+      readonly title: string;
+      readonly hostId: string;
+      readonly mode: 'audio_chat' | 'chat_only';
+      readonly inviteOnly: boolean;
+      readonly passcode?: string | undefined;
+      readonly capacity: number;
+      readonly memberIds: Set<string>;
+      readonly invitedUserIds: Set<string>;
+      readonly pendingKnocks: Map<string, KnockRequest>;
+      readonly createdAt: number;
+      cleanupTimer: ReturnType<typeof setTimeout> | null;
+    }
+  >();
+  const emptyDynamicGraceMs = options.emptyDynamicGraceMs ?? 15_000;
 
   const aclKey = (roomId: string, zoneId: string): string => `${roomId}::${zoneId}`;
 
@@ -318,23 +347,63 @@ export function createPrivateRoomRelay(
     return null;
   };
 
+  const getDynamicRoomOfUser = (roomId: string, userId: string): string | null => {
+    for (const dr of dynamicRooms.values()) {
+      if (dr.roomId === roomId && dr.mode === 'audio_chat' && dr.memberIds.has(userId)) {
+        return `dyn:${dr.privateRoomId}`;
+      }
+    }
+    return null;
+  };
+
+  const syncIsolation = (roomId: string): void => {
+    void isolation.syncRoomIsolation(
+      roomId,
+      (uid) => {
+        const dynId = getDynamicRoomOfUser(roomId, uid);
+        if (dynId) return { privateZoneId: dynId, authorized: true };
+        const zoneId = getPrivateZoneOfUser(roomId, uid);
+        if (!zoneId) return { privateZoneId: null, authorized: true };
+        const zoneAcl = getOrCreateAcl(roomId, zoneId);
+        return { privateZoneId: zoneAcl.isLocked ? zoneId : null, authorized: isAuthorized(zoneAcl, uid) };
+      },
+      options.isMutuallyBlocked ? (a, b) => options.isMutuallyBlocked!(roomId, a, b) : undefined,
+    );
+  };
+
+  const broadcastDynamicRooms = (roomId: string): void => {
+    const roomsInSpace = Array.from(dynamicRooms.values()).filter((d) => d.roomId === roomId);
+    for (const [socketId, m] of memberships) {
+      if (m.roomId !== roomId) continue;
+      const view: DynamicPrivateRoom[] = roomsInSpace.map((dr) => {
+        const canSee = dr.hostId === m.userId || dr.memberIds.has(m.userId) || dr.invitedUserIds.has(m.userId);
+        return {
+          privateRoomId: dr.privateRoomId,
+          roomId: dr.roomId,
+          title: dr.title,
+          hostId: dr.hostId,
+          mode: dr.mode,
+          inviteOnly: dr.inviteOnly,
+          hasPasscode: Boolean(dr.passcode),
+          capacity: dr.capacity,
+          memberIds: canSee ? Array.from(dr.memberIds) : [],
+          invitedUserIds: canSee ? Array.from(dr.invitedUserIds) : [],
+          pendingKnocks: dr.hostId === m.userId ? Array.from(dr.pendingKnocks.values()) : [],
+          occupantCount: dr.memberIds.size,
+          createdAt: dr.createdAt,
+        };
+      });
+      io.to(socketId).emit('private:dynamic_state', view);
+    }
+    syncIsolation(roomId);
+  };
+
   const broadcastAcl = (acl: InternalPrivateRoomAcl): void => {
     for (const [socketId, m] of memberships) {
       if (m.roomId !== acl.roomId) continue;
       io.to(socketId).emit('private:state', serializeForViewer(acl, m.userId));
     }
-
-    void isolation.syncRoomIsolation(acl.roomId, (uid) => {
-      const zoneId = getPrivateZoneOfUser(acl.roomId, uid);
-      if (!zoneId) {
-        return { privateZoneId: null, authorized: true };
-      }
-      const zoneAcl = getOrCreateAcl(acl.roomId, zoneId);
-      return {
-        privateZoneId: zoneAcl.isLocked ? zoneId : null,
-        authorized: isAuthorized(zoneAcl, uid),
-      };
-    });
+    syncIsolation(acl.roomId);
   };
 
   const getOutsideDoorPoint = (zone: ServerZoneDefinition): { x: number; y: number } => {
@@ -551,12 +620,15 @@ export function createPrivateRoomRelay(
       addInvited(acl, parsed.data.targetUserId);
       acl.pendingKnocks.delete(parsed.data.targetUserId);
 
-      const targetSocketId = findSocketForUser(ctx.membership.roomId, parsed.data.targetUserId);
-      if (targetSocketId) {
-        io.to(targetSocketId).emit('private:invited', {
-          zoneId: acl.zoneId,
-          invitedBy: ctx.member.displayName,
-        });
+      // R1.5: Suppress direct invite popups between mutually blocked users.
+      if (!options.isMutuallyBlocked?.(ctx.membership.roomId, ctx.membership.userId, parsed.data.targetUserId)) {
+        const targetSocketId = findSocketForUser(ctx.membership.roomId, parsed.data.targetUserId);
+        if (targetSocketId) {
+          io.to(targetSocketId).emit('private:invited', {
+            zoneId: acl.zoneId,
+            invitedBy: ctx.member.displayName,
+          });
+        }
       }
       broadcastAcl(acl);
       ack?.({ ok: true, state: serializeForViewer(acl, ctx.membership.userId) });
@@ -592,6 +664,11 @@ export function createPrivateRoomRelay(
         return;
       }
       knockTimestamps.set(cooldownKey, ts);
+
+      if (acl.ownerId && options.isMutuallyBlocked?.(ctx.membership.roomId, ctx.membership.userId, acl.ownerId)) {
+        ack?.({ ok: false, error: 'Unable to knock on this room right now.' });
+        return;
+      }
 
       const knock: KnockRequest = {
         zoneId: zone.zoneId,
@@ -678,6 +755,143 @@ export function createPrivateRoomRelay(
       broadcastAcl(acl);
       ack?.({ ok: true, state: serializeForViewer(acl, ctx.membership.userId) });
     });
+
+    // R1.2: Dynamic temporary isolated private rooms.
+    socket.on('private:create_dynamic', (raw: unknown, ack?: (res: { ok: boolean; privateRoomId?: string; error?: string }) => void) => {
+      const ctx = getMember();
+      const parsed = z
+        .object({
+          title: z.string().trim().min(1).max(64),
+          mode: DynamicPrivateRoomModeSchema.default('audio_chat'),
+          inviteOnly: z.boolean().default(true),
+          passcode: z.string().max(32).optional(),
+          capacity: z.number().int().min(2).max(50).default(8),
+        })
+        .safeParse(raw);
+      if (!ctx || !parsed.success) {
+        ack?.({ ok: false, error: 'Invalid dynamic private room payload.' });
+        return;
+      }
+      if (options.canCreateDynamicRoom && !options.canCreateDynamicRoom(ctx.membership.roomId, ctx.membership.userId)) {
+        ack?.({ ok: false, error: 'Missing create_private_room permission.' });
+        return;
+      }
+      const privateRoomId = `dyn-${randomUUID().slice(0, 8)}`;
+      dynamicRooms.set(privateRoomId, {
+        privateRoomId,
+        roomId: ctx.membership.roomId,
+        title: parsed.data.title,
+        hostId: ctx.membership.userId,
+        mode: parsed.data.mode,
+        inviteOnly: parsed.data.inviteOnly,
+        ...(parsed.data.passcode ? { passcode: parsed.data.passcode } : {}),
+        capacity: parsed.data.capacity,
+        memberIds: new Set([ctx.membership.userId]),
+        invitedUserIds: new Set([ctx.membership.userId]),
+        pendingKnocks: new Map(),
+        createdAt: now(),
+        cleanupTimer: null,
+      });
+      options.onAudit?.(ctx.membership.roomId, ctx.membership.userId, ctx.member.displayName, 'private_room:created', privateRoomId, parsed.data.title);
+      broadcastDynamicRooms(ctx.membership.roomId);
+      ack?.({ ok: true, privateRoomId });
+    });
+
+    socket.on('private:join_dynamic', (raw: unknown, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      const ctx = getMember();
+      const parsed = z.object({ privateRoomId: z.string().trim().min(1).max(64), passcode: z.string().max(32).optional() }).safeParse(raw);
+      if (!ctx || !parsed.success) {
+        ack?.({ ok: false, error: 'Invalid join request.' });
+        return;
+      }
+      const dr = dynamicRooms.get(parsed.data.privateRoomId);
+      if (!dr || dr.roomId !== ctx.membership.roomId) {
+        ack?.({ ok: false, error: 'Private room not found.' });
+        return;
+      }
+      if (dr.memberIds.size >= dr.capacity && !dr.memberIds.has(ctx.membership.userId)) {
+        ack?.({ ok: false, error: 'Private room is at capacity.' });
+        return;
+      }
+      const authorized =
+        dr.hostId === ctx.membership.userId ||
+        dr.invitedUserIds.has(ctx.membership.userId) ||
+        (!dr.inviteOnly && (!dr.passcode || dr.passcode === parsed.data.passcode));
+      if (!authorized) {
+        ack?.({ ok: false, error: 'Invite or valid passcode required.' });
+        return;
+      }
+      if (dr.cleanupTimer) {
+        clearTimeout(dr.cleanupTimer);
+        dr.cleanupTimer = null;
+      }
+      dr.memberIds.add(ctx.membership.userId);
+      broadcastDynamicRooms(dr.roomId);
+      ack?.({ ok: true });
+    });
+
+    socket.on('private:leave_dynamic', (raw: unknown) => {
+      const ctx = getMember();
+      const parsed = z.object({ privateRoomId: z.string().trim().min(1).max(64) }).safeParse(raw);
+      if (!ctx || !parsed.success) return;
+      const dr = dynamicRooms.get(parsed.data.privateRoomId);
+      if (!dr || dr.roomId !== ctx.membership.roomId) return;
+      dr.memberIds.delete(ctx.membership.userId);
+      if (dr.memberIds.size === 0 && !dr.cleanupTimer) {
+        dr.cleanupTimer = setTimeout(() => {
+          if (dr.memberIds.size === 0) {
+            dynamicRooms.delete(dr.privateRoomId);
+            broadcastDynamicRooms(dr.roomId);
+          }
+        }, emptyDynamicGraceMs);
+        dr.cleanupTimer.unref?.();
+      }
+      broadcastDynamicRooms(dr.roomId);
+    });
+
+    socket.on('private:invite_dynamic', (raw: unknown, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      const ctx = getMember();
+      const parsed = z.object({ privateRoomId: z.string().trim().min(1).max(64), targetUserId: z.string().trim().min(1).max(64) }).safeParse(raw);
+      if (!ctx || !parsed.success) {
+        ack?.({ ok: false, error: 'Invalid dynamic invite payload.' });
+        return;
+      }
+      const dr = dynamicRooms.get(parsed.data.privateRoomId);
+      if (!dr || dr.roomId !== ctx.membership.roomId || dr.hostId !== ctx.membership.userId) {
+        ack?.({ ok: false, error: 'Only the private room host can invite users.' });
+        return;
+      }
+      if (options.isMutuallyBlocked?.(dr.roomId, ctx.membership.userId, parsed.data.targetUserId)) {
+        ack?.({ ok: false, error: 'Cannot invite this user.' });
+        return;
+      }
+      dr.invitedUserIds.add(parsed.data.targetUserId);
+      broadcastDynamicRooms(dr.roomId);
+      ack?.({ ok: true });
+    });
+
+    socket.on('private:dissolve_dynamic', (raw: unknown, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      const ctx = getMember();
+      const parsed = z.object({ privateRoomId: z.string().trim().min(1).max(64) }).safeParse(raw);
+      if (!ctx || !parsed.success) {
+        ack?.({ ok: false, error: 'Invalid dissolve payload.' });
+        return;
+      }
+      const dr = dynamicRooms.get(parsed.data.privateRoomId);
+      if (!dr || dr.roomId !== ctx.membership.roomId) {
+        ack?.({ ok: false, error: 'Private room not found.' });
+        return;
+      }
+      if (dr.hostId !== ctx.membership.userId && !(options.canCreateDynamicRoom?.(dr.roomId, ctx.membership.userId) ?? false)) {
+        ack?.({ ok: false, error: 'Only the host can dissolve this private room.' });
+        return;
+      }
+      if (dr.cleanupTimer) clearTimeout(dr.cleanupTimer);
+      dynamicRooms.delete(dr.privateRoomId);
+      options.onAudit?.(ctx.membership.roomId, ctx.membership.userId, ctx.member.displayName, 'private_room:dissolved', dr.privateRoomId, dr.title);
+      broadcastDynamicRooms(dr.roomId);
+      ack?.({ ok: true });
+    });
   };
 
   return {
@@ -721,6 +935,10 @@ export function createPrivateRoomRelay(
       const acl = acls.get(aclKey(roomId, zoneId));
       return acl ? isAuthorized(acl, userId) : true;
     },
+    isDynamicRoomMember: (roomId, privateRoomId, userId) => {
+      const dr = dynamicRooms.get(privateRoomId);
+      return Boolean(dr && dr.roomId === roomId && dr.memberIds.has(userId));
+    },
     getPrivateZoneOfUser,
     getAuthorizedOccupants: (roomId, zoneId) => {
       const acl = getOrCreateAcl(roomId, zoneId);
@@ -732,12 +950,17 @@ export function createPrivateRoomRelay(
       acl.pendingKnocks.delete(userId);
       broadcastAcl(acl);
     },
+    syncIsolation,
+    isolation,
     dispose: () => {
       for (const acl of acls.values()) {
         if (acl.ownerGraceTimer) {
           clearTimeout(acl.ownerGraceTimer);
           acl.ownerGraceTimer = null;
         }
+      }
+      for (const dr of dynamicRooms.values()) {
+        if (dr.cleanupTimer) clearTimeout(dr.cleanupTimer);
       }
     },
   };

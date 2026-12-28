@@ -1337,6 +1337,284 @@
       "visible": true,
       "x": 0,
       "y": 0
+    },
+    {
+      "draworder": "topdown",
+      "id": 6,
+      "name": "billboard_slots",
+      "opacity": 1,
+      "type": "objectgroup",
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "objects": [
+        {
+          "id": 901,
+          "name": "atrium-noticeboard",
+          "type": "wall",
+          "visible": true,
+          "rotation": 0,
+          "x": 1412,
+          "y": 690,
+          "width": 96,
+          "height": 52,
+          "properties": [
+            {
+              "name": "slotId",
+              "type": "string",
+              "value": "atrium-noticeboard"
+            },
+            {
+              "name": "label",
+              "type": "string",
+              "value": "Atrium Noticeboard"
+            },
+            {
+              "name": "surface",
+              "type": "string",
+              "value": "wall"
+            },
+            {
+              "name": "maxPosters",
+              "type": "int",
+              "value": 5
+            },
+            {
+              "name": "orientation",
+              "type": "string",
+              "value": "south"
+            }
+          ]
+        },
+        {
+          "id": 902,
+          "name": "cubicle-corkboard",
+          "type": "easel",
+          "visible": true,
+          "rotation": 0,
+          "x": 656,
+          "y": 740,
+          "width": 88,
+          "height": 48,
+          "properties": [
+            {
+              "name": "slotId",
+              "type": "string",
+              "value": "cubicle-corkboard"
+            },
+            {
+              "name": "label",
+              "type": "string",
+              "value": "Cubicle Corkboard"
+            },
+            {
+              "name": "surface",
+              "type": "string",
+              "value": "easel"
+            },
+            {
+              "name": "maxPosters",
+              "type": "int",
+              "value": 4
+            },
+            {
+              "name": "orientation",
+              "type": "string",
+              "value": "south"
+            }
+          ]
+        },
+        {
+          "id": 903,
+          "name": "cafeteria-menu-board",
+          "type": "wall",
+          "visible": true,
+          "rotation": 0,
+          "x": 2260,
+          "y": 120,
+          "width": 96,
+          "height": 52,
+          "properties": [
+            {
+              "name": "slotId",
+              "type": "string",
+              "value": "cafeteria-menu-board"
+            },
+            {
+              "name": "label",
+              "type": "string",
+              "value": "Cafe Menu Board"
+            },
+            {
+              "name": "surface",
+              "type": "string",
+              "value": "wall"
+            },
+            {
+              "name": "maxPosters",
+              "type": "int",
+              "value": 4
+            },
+            {
+              "name": "orientation",
+              "type": "string",
+              "value": "south"
+            }
+          ]
+        },
+        {
+          "id": 904,
+          "name": "lounge-whiteboard",
+          "type": "easel",
+          "visible": true,
+          "rotation": 0,
+          "x": 96,
+          "y": 1620,
+          "width": 128,
+          "height": 48,
+          "properties": [
+            {
+              "name": "slotId",
+              "type": "string",
+              "value": "lounge-whiteboard"
+            },
+            {
+              "name": "label",
+              "type": "string",
+              "value": "Lounge Info Board"
+            },
+            {
+              "name": "surface",
+              "type": "string",
+              "value": "easel"
+            },
+            {
+              "name": "maxPosters",
+              "type": "int",
+              "value": 5
+            },
+            {
+              "name": "orientation",
+              "type": "string",
+              "value": "south"
+            }
+          ]
+        },
+        {
+          "id": 905,
+          "name": "video-lobby-screen",
+          "type": "digital_screen",
+          "visible": true,
+          "rotation": 0,
+          "x": 2060,
+          "y": 808,
+          "width": 140,
+          "height": 56,
+          "properties": [
+            {
+              "name": "slotId",
+              "type": "string",
+              "value": "video-lobby-screen"
+            },
+            {
+              "name": "label",
+              "type": "string",
+              "value": "Stage Info Screen"
+            },
+            {
+              "name": "surface",
+              "type": "string",
+              "value": "digital_screen"
+            },
+            {
+              "name": "maxPosters",
+              "type": "int",
+              "value": 5
+            },
+            {
+              "name": "orientation",
+              "type": "string",
+              "value": "south"
+            }
+          ]
+        },
+        {
+          "id": 906,
+          "name": "corridor-west-frame",
+          "type": "wall",
+          "visible": true,
+          "rotation": 0,
+          "x": 1030,
+          "y": 492,
+          "width": 84,
+          "height": 48,
+          "properties": [
+            {
+              "name": "slotId",
+              "type": "string",
+              "value": "corridor-west-frame"
+            },
+            {
+              "name": "label",
+              "type": "string",
+              "value": "West Hall Frame"
+            },
+            {
+              "name": "surface",
+              "type": "string",
+              "value": "wall"
+            },
+            {
+              "name": "maxPosters",
+              "type": "int",
+              "value": 3
+            },
+            {
+              "name": "orientation",
+              "type": "string",
+              "value": "south"
+            }
+          ]
+        },
+        {
+          "id": 907,
+          "name": "corridor-east-frame",
+          "type": "wall",
+          "visible": true,
+          "rotation": 0,
+          "x": 1460,
+          "y": 1220,
+          "width": 84,
+          "height": 48,
+          "properties": [
+            {
+              "name": "slotId",
+              "type": "string",
+              "value": "corridor-east-frame"
+            },
+            {
+              "name": "label",
+              "type": "string",
+              "value": "East Hall Frame"
+            },
+            {
+              "name": "surface",
+              "type": "string",
+              "value": "wall"
+            },
+            {
+              "name": "maxPosters",
+              "type": "int",
+              "value": 3
+            },
+            {
+              "name": "orientation",
+              "type": "string",
+              "value": "south"
+            }
+          ]
+        }
+      ]
     }
   ],
   "nextlayerid": 6,

@@ -10,7 +10,7 @@
  */
 
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { COLORS } from '../config/colors.config';
+import { COLORS, type ColorTokenKey } from '../config/colors.config';
 import { PHYSICS_CONFIG } from '../config/physics.config';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
 import type { VaultVisualState } from '../engine/canvas/PixelOfficeRenderer';
@@ -18,6 +18,7 @@ import { StageManager } from '../engine/canvas/StageManager';
 import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
 import { socketClient } from '../network/SocketClient';
+import { getMemberHighestBadge } from '../store/usePermissions';
 import { useRoomStore } from '../store/useRoomStore';
 
 interface AvatarReadout {
@@ -49,6 +50,9 @@ export function CanvasViewport(): ReactElement {
   const isMuted = useRoomStore((s) => s.isMuted);
   const activeVideoZoneId = useRoomStore((s) => s.activeVideoZoneId);
   const localZoneName = useRoomStore((s) => s.localZoneName);
+  const posters = useRoomStore((s) => s.posters);
+  const placePosterMode = useRoomStore((s) => s.placePosterMode);
+  const accessSnapshot = useRoomStore((s) => s.accessSnapshot);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -100,6 +104,21 @@ export function CanvasViewport(): ReactElement {
         }
       },
       initialSpawn,
+      (slot) => {
+        if (!aborted) {
+          useRoomStore.getState().setActiveBillboardSlot(slot);
+        }
+      },
+      (userId, name, clientX, clientY) => {
+        if (!aborted) {
+          useRoomStore.getState().setContextMenuTarget({
+            userId,
+            displayName: name,
+            x: clientX,
+            y: clientY,
+          });
+        }
+      },
     );
 
     return () => {
@@ -137,9 +156,38 @@ export function CanvasViewport(): ReactElement {
   }, [activeVideoZoneId]);
 
   useEffect(() => {
+    stageRef.current?.updateBillboards(posters, placePosterMode);
+  }, [placePosterMode, posters]);
+
+  useEffect(() => {
     const isOwner = Boolean(localZoneName && privateRooms[localZoneName]?.ownerId === identity);
-    stageRef.current?.setLocalMeta(displayName || 'You', isOwner, isMuted, Boolean(activeVideoZoneId));
-  }, [activeVideoZoneId, displayName, identity, isMuted, localZoneName, privateRooms]);
+    const localBadge = getMemberHighestBadge(accessSnapshot, identity);
+    const localColor =
+      localBadge && localBadge.badgeColorToken in COLORS
+        ? COLORS[localBadge.badgeColorToken as ColorTokenKey].hex
+        : COLORS.avatarRemote.hex;
+    stageRef.current?.setLocalMeta(
+      displayName || 'You',
+      isOwner,
+      isMuted,
+      Boolean(activeVideoZoneId),
+      localBadge ? { name: localBadge.name, colorHex: localColor } : null,
+    );
+
+    const badgeMap = new Map<string, { readonly name: string; readonly colorHex: string }>();
+    if (accessSnapshot) {
+      for (const peerId of Object.keys(remotePeers)) {
+        const badge = getMemberHighestBadge(accessSnapshot, peerId);
+        if (!badge) continue;
+        const hex =
+          badge.badgeColorToken in COLORS
+            ? COLORS[badge.badgeColorToken as ColorTokenKey].hex
+            : COLORS.avatarRemote.hex;
+        badgeMap.set(peerId, { name: badge.name, colorHex: hex });
+      }
+    }
+    stageRef.current?.setMemberRoleBadges(badgeMap);
+  }, [accessSnapshot, activeVideoZoneId, displayName, identity, isMuted, localZoneName, privateRooms, remotePeers]);
 
   // F1.2 + D2.4: Sync dynamic locked `doorCollider`s and frosted privacy veils/LEDs.
   useEffect(() => {

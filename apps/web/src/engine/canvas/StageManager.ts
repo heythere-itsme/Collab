@@ -10,7 +10,7 @@
  * @see D2.1–D2.4 — Crisp pixel pipeline, 2.5D Y-sorting, blocky sprites, room props
  */
 
-import type { InteractableSeat } from '@collab/shared';
+import type { BillboardSlot, InteractableSeat, PosterItem } from '@collab/shared';
 import { Application, Container, Graphics, Text, type Ticker } from 'pixi.js';
 import { ASSETS_MANIFEST } from '../../config/assets.manifest';
 import { COLORS } from '../../config/colors.config';
@@ -36,6 +36,7 @@ import {
   loadAvatarTextures,
   type AvatarTextureSet,
 } from './AvatarSprite';
+import { buildBillboardViews, type BillboardViewHandle } from './BillboardRenderer';
 import {
   DEFAULT_LOCAL_APPEARANCE,
   DEFAULT_REMOTE_APPEARANCE,
@@ -111,6 +112,11 @@ export class StageManager {
   private app: Application | null = null;
   private worldContainer: Container | null = null;
   private sceneLayers: OfficeSceneLayers | null = null;
+  private billboardViews: BillboardViewHandle | null = null;
+  private onSelectBillboard: ((slot: BillboardSlot) => void) | null = null;
+  private onSelectPeer: ((userId: string, displayName: string, clientX: number, clientY: number) => void) | null = null;
+  private memberRoleBadges = new Map<string, { readonly name: string; readonly colorHex: string }>();
+  private peerDisplayNames = new Map<string, string>();
   private interactPrompt: Text | null = null;
   private tileSizePx = DEFAULT_TILE_SIZE_PX;
   private culledSprites = 0;
@@ -255,10 +261,14 @@ export class StageManager {
     onFloorplanLoaded?: (floorplan: ParsedFloorplan | null) => void,
     onSeatChange?: SeatChangeListener,
     initialSpawnOverride?: { readonly x: number; readonly y: number } | null,
+    onSelectBillboard?: (slot: BillboardSlot) => void,
+    onSelectPeer?: (userId: string, displayName: string, clientX: number, clientY: number) => void,
   ): Promise<void> {
     this.onPositionChange = onPositionChange ?? null;
     this.onZoneChange = onZoneChange ?? null;
     this.onSeatChange = onSeatChange ?? null;
+    this.onSelectBillboard = onSelectBillboard ?? null;
+    this.onSelectPeer = onSelectPeer ?? null;
 
     const bgHex = resolveThemeColor('canvasBg');
     const app = new Application();
@@ -330,6 +340,13 @@ export class StageManager {
           }
         });
       }
+
+      this.billboardViews = buildBillboardViews(
+        floorplan.billboardSlots,
+        layers.ySortedLayer,
+        layers.worldHudLayer,
+        (slot) => this.onSelectBillboard?.(slot),
+      );
 
       const preferred =
         initialSpawnOverride &&
@@ -531,6 +548,10 @@ export class StageManager {
     }
   }
 
+  updateBillboards(posters: readonly PosterItem[], placeMode: boolean): void {
+    this.billboardViews?.updatePosters(posters, placeMode);
+  }
+
   triggerLocalWave(): void {
     this.localAvatar?.triggerWave();
   }
@@ -540,8 +561,34 @@ export class StageManager {
     this.localAvatar?.setAppearance(appearance);
   }
 
-  setLocalMeta(displayName: string, isOwner: boolean, isMuted: boolean, inVideoCall: boolean): void {
-    this.localAvatar?.setMeta({ displayName, isOwner, isMuted, inVideoCall });
+  setLocalMeta(
+    displayName: string,
+    isOwner: boolean,
+    isMuted: boolean,
+    inVideoCall: boolean,
+    roleBadge?: { readonly name: string; readonly colorHex: string } | null,
+  ): void {
+    this.localAvatar?.setMeta({
+      displayName,
+      isOwner,
+      isMuted,
+      inVideoCall,
+      ...(roleBadge ? { roleBadgeName: roleBadge.name, roleBadgeColor: roleBadge.colorHex } : {}),
+    });
+  }
+
+  setMemberRoleBadges(
+    badges: ReadonlyMap<string, { readonly name: string; readonly colorHex: string }>,
+  ): void {
+    this.memberRoleBadges = new Map(badges);
+    for (const [peerId, avatar] of this.remoteAvatars) {
+      const displayName = this.peerDisplayNames.get(peerId) ?? peerId;
+      const badge = this.memberRoleBadges.get(peerId);
+      avatar.setMeta({
+        displayName,
+        ...(badge ? { roleBadgeName: badge.name, roleBadgeColor: badge.colorHex } : {}),
+      });
+    }
   }
 
   setLockedDoorNames(lockedNames: ReadonlySet<string>): void {
@@ -612,6 +659,7 @@ export class StageManager {
         this.unmountAvatar(avatar);
         avatar.destroy();
         this.remoteAvatars.delete(peerId);
+        this.peerDisplayNames.delete(peerId);
       }
     }
 
@@ -623,6 +671,8 @@ export class StageManager {
     ];
 
     for (const peer of Object.values(peers)) {
+      this.peerDisplayNames.set(peer.userId, peer.displayName);
+      const badge = this.memberRoleBadges.get(peer.userId);
       let avatar = this.remoteAvatars.get(peer.userId);
       if (!avatar) {
         const hash = Math.abs(
@@ -638,13 +688,24 @@ export class StageManager {
             shirtColor: remotePalette[hash % remotePalette.length] ?? COLORS.avatarRemote.hex,
             accessory: hash % 3 === 0 ? 'glasses' : hash % 3 === 1 ? 'cap' : 'none',
           },
-          meta: { displayName: peer.displayName },
+          meta: {
+            displayName: peer.displayName,
+            ...(badge ? { roleBadgeName: badge.name, roleBadgeColor: badge.colorHex } : {}),
+          },
+        });
+        avatar.view.eventMode = 'static';
+        avatar.view.cursor = 'pointer';
+        avatar.view.on('pointertap', (ev) => {
+          this.onSelectPeer?.(peer.userId, peer.displayName, ev.clientX, ev.clientY);
         });
         this.mountAvatar(avatar);
         this.remoteAvatars.set(peer.userId, avatar);
       } else {
         avatar.setTargetPosition(peer.x, peer.y);
-        avatar.setMeta({ displayName: peer.displayName });
+        avatar.setMeta({
+          displayName: peer.displayName,
+          ...(badge ? { roleBadgeName: badge.name, roleBadgeColor: badge.colorHex } : {}),
+        });
       }
       avatar.setSeated(Boolean(peer.seatId));
     }
@@ -690,6 +751,9 @@ export class StageManager {
       this.localAvatar.destroy();
       this.localAvatar = null;
     }
+
+    this.billboardViews?.destroy();
+    this.billboardViews = null;
 
     if (this.sceneLayers) {
       for (const tex of this.sceneLayers.ownedTextures) {

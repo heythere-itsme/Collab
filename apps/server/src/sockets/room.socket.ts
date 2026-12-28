@@ -1,13 +1,13 @@
 /**
- * @fileoverview Socket.IO room relay handling validated join/leave events,
- * peer snapshots, movement tracking with server-authoritative private-room
- * door clamping (F1.2), rapid-reconnect deduplication, heartbeat reaping,
- * seat states (F1.1), and multi-channel tagged chat (F1.3).
+ * @fileoverview Socket.IO room relay wiring join/leave, heartbeat reaping,
+ * private-room ACLs + dynamic private rooms (F1.2 / R1.2), multi-channel chat
+ * (F1.3), Creator-only RBAC + audit trail (R1.1), billboard posters (R1.3),
+ * moderation suite + LiveKit enforcement (R1.4), bidirectional mutual block
+ * (R1.5), and universal reporting (R1.6).
  * @module @collab/server/sockets/room
- * @see Step 1.3 — Fastify LiveKit token endpoint, Socket.IO relay, and Docker Compose
- * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
- * @see Step 3.2 — AudioContext autoplay recovery, ICE restarts, and ghost cleanup
- * @see F1.1–F1.3 — Multi-room topology, private-room ACLs, global/tagged chat
+ * @see Step 1.3–3.2 — Core Socket.IO room relay & ghost reaping
+ * @see F1.1–F1.3 — Multi-room topology, private-room ACLs, tagged chat
+ * @see R1.1–R1.6 — RBAC, dynamic rooms, posters, moderation, block, reports
  */
 
 import {
@@ -22,27 +22,26 @@ import {
 import type { Server as HttpServer } from 'node:http';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { z } from 'zod';
+import { RoomAccessStore } from '../state/roomAccessStore.js';
+import { createMutualBlockRelay } from './block.socket.js';
 import {
   createProximityChatRelay,
   type ActiveSocketMembership,
   type ChatSocketOptions,
 } from './chat.socket.js';
+import { createModerationRelay } from './moderation.socket.js';
+import { createPostersRelay } from './posters.socket.js';
 import {
   createPrivateRoomRelay,
   type PrivateRoomRelay,
   type PrivateRoomRelayOptions,
 } from './privateRoom.socket.js';
+import { createReportsRelay } from './reports.socket.js';
+import { createRolesRelay } from './roles.socket.js';
 
-/** Socket.IO Engine.IO ping interval (unit: milliseconds). */
 export const DEFAULT_PING_INTERVAL_MS = 10_000;
-
-/** Socket.IO Engine.IO ping timeout before disconnecting dead peers (unit: milliseconds). */
 export const DEFAULT_PING_TIMEOUT_MS = 10_000;
-
-/** Max idle duration without a heartbeat before the reaper evicts a ghost peer (unit: milliseconds). */
 export const DEFAULT_STALE_MEMBER_TIMEOUT_MS = 35_000;
-
-/** Interval at which the authoritative server reaper checks for ghost sessions (unit: milliseconds). */
 export const DEFAULT_REAPER_INTERVAL_MS = 10_000;
 
 const SafeIdentifierSchema = z
@@ -52,16 +51,15 @@ const SafeIdentifierSchema = z
   .max(64)
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
 
-/** Client payload schema for `room:join`. */
 export const JoinPayloadSchema = z.object({
   roomId: SafeIdentifierSchema,
   userId: SafeIdentifierSchema,
   displayName: z.string().trim().min(1).max(64),
   colorHex: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  creatorToken: z.string().max(300).optional(),
   transform: ParticipantTransformSchema.optional(),
 });
 
-/** Client payload schema for `room:leave`. */
 export const LeavePayloadSchema = z.object({
   roomId: SafeIdentifierSchema,
   userId: SafeIdentifierSchema,
@@ -71,9 +69,13 @@ const SeatPayloadSchema = z.object({
   seatId: z.string().min(1).max(64).nullable(),
 });
 
-/** Options controlling Socket.IO CORS enforcement, heartbeats, chat, and private ACLs. */
+const EmojiPayloadSchema = z.object({
+  emoji: z.string().min(1).max(8),
+});
+
 export interface RoomSocketOptions {
   readonly corsOrigins: readonly string[];
+  readonly accessStore?: RoomAccessStore;
   readonly chat?: ChatSocketOptions;
   readonly privateRooms?: PrivateRoomRelayOptions;
   readonly pingIntervalMs?: number;
@@ -86,17 +88,13 @@ export interface RoomSocketOptions {
 export interface AttachedRoomSocketServer {
   readonly io: SocketIOServer;
   readonly privateRoomRelay: PrivateRoomRelay;
+  readonly accessStore: RoomAccessStore;
 }
 
 function makeUserKey(roomId: string, userId: string): string {
   return `${roomId}:${userId}`;
 }
 
-/**
- * Attaches a Socket.IO server to the provided Node HTTP server and wires
- * room join/leave, peer snapshot, rapid-reconnect deduplication, authoritative
- * heartbeat reaping, private-room ACLs, and multi-channel chat.
- */
 export function attachRoomSocketServer(
   httpServer: HttpServer,
   options: RoomSocketOptions,
@@ -120,11 +118,68 @@ export function attachRoomSocketServer(
   const userToSocket = new Map<string, string>();
   const lastSeenAt = new Map<string, number>();
 
-  const privateRoomRelay = createPrivateRoomRelay(io, rooms, memberships, options.privateRooms);
+  const accessStore =
+    options.accessStore ?? new RoomAccessStore('ephemeral-dev-secret-change-in-prod', { now });
+
+  // Mutual block relay references privateRoomRelay lazily via callback below.
+  let privateRoomRelayRef: PrivateRoomRelay | null = null;
+  const blockRelay = createMutualBlockRelay(io, memberships, {
+    onPairChanged: (roomId) => {
+      privateRoomRelayRef?.syncIsolation(roomId);
+    },
+  });
+
+  const privateRoomRelay = createPrivateRoomRelay(io, rooms, memberships, {
+    ...options.privateRooms,
+    canCreateDynamicRoom: (roomId, userId) =>
+      accessStore.hasPermission(roomId, userId, 'create_private_room'),
+    isMutuallyBlocked: (roomId, a, b) => blockRelay.isMutuallyBlocked(roomId, a, b),
+    onAudit: (roomId, actorId, actorName, action, targetId, details) => {
+      accessStore.appendAudit(roomId, actorId, actorName, action, targetId, details);
+    },
+  });
+  privateRoomRelayRef = privateRoomRelay;
+
   const chatRelay = createProximityChatRelay(io, rooms, memberships, {
     ...options.chat,
     isAuthorizedForPrivateZone: (roomId, zoneId, userId) =>
       privateRoomRelay.isAuthorizedForZone(roomId, zoneId, userId),
+    isDynamicRoomMember: (roomId, dynId, userId) =>
+      privateRoomRelay.isDynamicRoomMember(roomId, dynId, userId),
+    isMutuallyBlocked: (roomId, a, b) => blockRelay.isMutuallyBlocked(roomId, a, b),
+    getSlowModeSeconds: (roomId) => accessStore.getChatSlowMode(roomId),
+    // R1.4: Restrict Announcements channel posts to Creator / `manage_announcements`.
+    canPostAnnouncement: (roomId, userId) =>
+      accessStore.hasPermission(roomId, userId, 'manage_announcements'),
+  });
+
+  const rolesRelay = createRolesRelay(io, rooms, memberships, accessStore);
+  const postersRelay = createPostersRelay(io, rooms, memberships, accessStore, { now });
+
+  const disconnectUser = (roomId: string, userId: string): void => {
+    const socketId = userToSocket.get(makeUserKey(roomId, userId));
+    if (!socketId) return;
+    const targetSocket = io.sockets.sockets.get(socketId);
+    chatRelay.cleanupSocket(socketId);
+    removeMembershipBySocketId(socketId, true, false);
+    targetSocket?.disconnect(true);
+  };
+
+  const moderationRelay = createModerationRelay(io, rooms, memberships, {
+    accessStore,
+    isolation: privateRoomRelay.isolation,
+    broadcastAccessSnapshot: (roomId) => rolesRelay.broadcastAccessSnapshot(roomId),
+    disconnectUser,
+    deleteMessageById: (roomId, channel, messageId) =>
+      chatRelay.deleteMessageById(roomId, channel, messageId),
+  });
+
+  const reportsRelay = createReportsRelay(io, rooms, memberships, {
+    accessStore,
+    blockRelay,
+    findChatMessage: (roomId, messageId) => chatRelay.findMessageById(roomId, messageId),
+    findPoster: (roomId, posterId) => postersRelay.getPosterById(roomId, posterId),
+    now,
   });
 
   const emitSnapshotToSocket = (socket: Socket, roomId: string, viewerUserId: string): void => {
@@ -134,7 +189,6 @@ export function attachRoomSocketServer(
           if (member.userId === viewerUserId) return true;
           const privateZone = privateRoomRelay.getPrivateZoneOfUser(roomId, member.userId);
           if (!privateZone) return true;
-          // Hide live coordinates/avatars of locked private-room occupants from outsiders.
           return privateRoomRelay.isAuthorizedForZone(roomId, privateZone, viewerUserId);
         })
       : [];
@@ -198,8 +252,8 @@ export function attachRoomSocketServer(
 
   const reaperTimer = setInterval(() => {
     const cutoff = now() - staleTimeoutMs;
-    for (const [socketId, lastTs] of lastSeenAt) {
-      if (lastTs < cutoff) {
+    for (const [socketId, lastSeen] of lastSeenAt) {
+      if (lastSeen < cutoff) {
         const staleSocket = io.sockets.sockets.get(socketId);
         chatRelay.cleanupSocket(socketId);
         removeMembershipBySocketId(socketId, true, false);
@@ -209,19 +263,14 @@ export function attachRoomSocketServer(
   }, reaperIntervalMs);
   reaperTimer.unref?.();
 
-  httpServer.once('close', () => {
+  io.on('close', () => {
     clearInterval(reaperTimer);
     privateRoomRelay.dispose();
+    postersRelay.dispose();
   });
 
-  io.on('connection', (socket) => {
+  io.on('connection', (socket: Socket) => {
     lastSeenAt.set(socket.id, now());
-
-    socket.conn.on('packet', () => {
-      if (lastSeenAt.has(socket.id)) {
-        lastSeenAt.set(socket.id, now());
-      }
-    });
 
     socket.on('room:heartbeat', () => {
       lastSeenAt.set(socket.id, now());
@@ -229,22 +278,36 @@ export function attachRoomSocketServer(
 
     socket.on(
       'room:join',
-      (rawPayload: unknown, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      (
+        rawPayload: unknown,
+        ack?: (res: {
+          ok: boolean;
+          error?: string;
+          isCreator?: boolean;
+          creatorToken?: string;
+        }) => void,
+      ) => {
         const parsed = JoinPayloadSchema.safeParse(rawPayload);
         if (!parsed.success) {
           ack?.({ ok: false, error: 'Invalid room:join payload' });
           return;
         }
 
-        const { roomId, userId, displayName, colorHex, transform } = parsed.data;
+        const { roomId, userId, displayName, colorHex, transform, creatorToken } = parsed.data;
+
+        // R1.4: Enforce persistent bans and kick rejoin cooldowns on Socket.IO handshake.
+        const restriction = accessStore.checkJoinRestriction(roomId, userId);
+        if (!restriction.allowed) {
+          ack?.({ ok: false, error: restriction.reason });
+          return;
+        }
+
         const timestamp = now();
         lastSeenAt.set(socket.id, timestamp);
 
-        const prevForSocket = memberships.get(socket.id);
-        if (
-          prevForSocket &&
-          (prevForSocket.roomId !== roomId || prevForSocket.userId !== userId)
-        ) {
+        const prevMembership = memberships.get(socket.id);
+        if (prevMembership && prevMembership.roomId !== roomId) {
+          chatRelay.cleanupSocket(socket.id);
           removeMembershipBySocketId(socket.id, true, false);
         }
 
@@ -288,10 +351,21 @@ export function attachRoomSocketServer(
         memberships.set(socket.id, { socketId: socket.id, roomId, userId });
         userToSocket.set(userKey, socket.id);
 
+        const creatorInfo = accessStore.ensureMemberOnJoin(roomId, userId, creatorToken);
+
         void socket.join(roomId);
 
         privateRoomRelay.onUserJoin(socket, roomId, userId, enforced.position);
         emitSnapshotToSocket(socket, roomId, userId);
+        rolesRelay.broadcastAccessSnapshot(roomId);
+        socket.emit('posters:snapshot', {
+          roomId,
+          posters: postersRelay.getPostersForRoom(roomId),
+        });
+        socket.emit('block:state', {
+          blockedByMe: blockRelay.getBlockedByUser(roomId, userId),
+          mutuallyBlocked: blockRelay.getMutuallyBlockedPeers(roomId, userId),
+        });
 
         if (!isReconnectReplacement && !existingMember) {
           const joinEvent: RoomJoinEvent = {
@@ -304,7 +378,11 @@ export function attachRoomSocketServer(
           socket.to(roomId).emit('room:event', joinEvent);
         }
 
-        ack?.({ ok: true });
+        ack?.({
+          ok: true,
+          isCreator: creatorInfo.isCreator,
+          ...(creatorInfo.issuedCreatorToken ? { creatorToken: creatorInfo.issuedCreatorToken } : {}),
+        });
       },
     );
 
@@ -331,6 +409,26 @@ export function attachRoomSocketServer(
       });
     });
 
+    socket.on('room:emoji', (rawPayload: unknown) => {
+      const membership = memberships.get(socket.id);
+      const parsed = EmojiPayloadSchema.safeParse(rawPayload);
+      if (!membership || !parsed.success) return;
+      // R1.5: Suppress floating emoji reactions between mutually blocked peers.
+      for (const [candidateSocketId, candidate] of memberships) {
+        if (candidate.roomId !== membership.roomId) continue;
+        if (
+          candidate.userId !== membership.userId &&
+          blockRelay.isMutuallyBlocked(membership.roomId, membership.userId, candidate.userId)
+        ) {
+          continue;
+        }
+        io.to(candidateSocketId).emit('room:emoji', {
+          userId: membership.userId,
+          emoji: parsed.data.emoji,
+        });
+      }
+    });
+
     socket.on(
       'room:leave',
       (rawPayload: unknown, ack?: (res: { ok: boolean; error?: string }) => void) => {
@@ -339,7 +437,6 @@ export function attachRoomSocketServer(
           ack?.({ ok: false, error: 'Invalid room:leave payload' });
           return;
         }
-
         chatRelay.cleanupSocket(socket.id);
         removeMembershipBySocketId(socket.id, true, false);
         ack?.({ ok: true });
@@ -348,6 +445,11 @@ export function attachRoomSocketServer(
 
     privateRoomRelay.registerSocket(socket);
     chatRelay.registerSocket(socket);
+    blockRelay.registerSocket(socket);
+    rolesRelay.registerSocket(socket);
+    postersRelay.registerSocket(socket);
+    moderationRelay.registerSocket(socket);
+    reportsRelay.registerSocket(socket);
 
     socket.on('room:event', (rawPayload: unknown) => {
       const membership = memberships.get(socket.id);
@@ -364,7 +466,6 @@ export function attachRoomSocketServer(
         const moveEvent: RoomMoveEvent = event;
         if (moveEvent.userId !== membership.userId) return;
 
-        // Server-side physical enforcement: clamp unauthorized moves outside locked vaults.
         const enforced = privateRoomRelay.enforceMovement(
           membership.roomId,
           membership.userId,
@@ -379,23 +480,13 @@ export function attachRoomSocketServer(
           });
         }
 
-        const safeMove: RoomMoveEvent = {
-          ...moveEvent,
-          transform: resolvedTransform,
-        };
-
-        // Relay positions only to peers allowed to see this occupant.
+        const safeMove: RoomMoveEvent = { ...moveEvent, transform: resolvedTransform };
         const senderPrivateZone = privateRoomRelay.getPrivateZoneOfUser(
           membership.roomId,
           membership.userId,
         );
         for (const [candidateSocketId, candidate] of memberships) {
-          if (
-            candidate.roomId !== membership.roomId ||
-            candidateSocketId === socket.id
-          ) {
-            continue;
-          }
+          if (candidate.roomId !== membership.roomId || candidateSocketId === socket.id) continue;
           if (
             senderPrivateZone &&
             !privateRoomRelay.isAuthorizedForZone(
@@ -422,5 +513,5 @@ export function attachRoomSocketServer(
     });
   });
 
-  return { io, privateRoomRelay };
+  return { io, privateRoomRelay, accessStore };
 }

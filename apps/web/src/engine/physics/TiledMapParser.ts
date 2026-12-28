@@ -10,6 +10,8 @@
  */
 
 import type {
+  BillboardSlot,
+  BillboardSurface,
   DoorCollider,
   FacingDirection,
   InteractableSeat,
@@ -59,6 +61,7 @@ export interface ParsedFloorplan {
   readonly doors: readonly DoorCollider[];
   readonly privateZones: readonly PrivateZone[];
   readonly interactables: readonly InteractableSeat[];
+  readonly billboardSlots: readonly BillboardSlot[];
   readonly defaultSpawn: WorldPoint2D;
 }
 
@@ -319,6 +322,33 @@ function parseInteractableSeat(obj: TiledObject): InteractableSeat | null {
   };
 }
 
+function parseBillboardSlot(obj: TiledObject): BillboardSlot | null {
+  if (!isFiniteNumber(obj.x) || !isFiniteNumber(obj.y)) return null;
+  const slotId =
+    getStringProperty(obj.properties, 'slotId') ??
+    (obj.name && obj.name.trim().length > 0 ? obj.name.trim() : `slot_${obj.id}`);
+  const label = getStringProperty(obj.properties, 'label') ?? slotId;
+  const rawSurface = getStringProperty(obj.properties, 'surface') ?? obj.type;
+  const surface: BillboardSurface =
+    rawSurface === 'easel' || rawSurface === 'digital_screen' ? rawSurface : 'wall';
+  const rawOrientation = getStringProperty(obj.properties, 'orientation');
+  const orientation: BillboardSlot['orientation'] =
+    rawOrientation === 'north' || rawOrientation === 'east' || rawOrientation === 'west'
+      ? rawOrientation
+      : 'south';
+  return {
+    slotId,
+    label,
+    worldX: obj.x,
+    worldY: obj.y,
+    width: isFiniteNumber(obj.width) && obj.width > 0 ? obj.width : 84,
+    height: isFiniteNumber(obj.height) && obj.height > 0 ? obj.height : 48,
+    surface,
+    maxPosters: getPositiveIntProperty(obj.properties, 'maxPosters', 4),
+    orientation,
+  };
+}
+
 /**
  * Parses a Tiled JSON v1.10+ map object into normalized world-space layers.
  */
@@ -343,6 +373,9 @@ export function parseTiledMap(raw: unknown): ParsedFloorplan {
   const interactables = getObjectLayer(map, ['interactables'])
     .map(parseInteractableSeat)
     .filter((seat): seat is InteractableSeat => seat !== null);
+  const billboardSlots = getObjectLayer(map, ['billboard_slots'])
+    .map(parseBillboardSlot)
+    .filter((slot): slot is BillboardSlot => slot !== null);
 
   const rawSpawnX = getProp(map.properties, 'spawnX');
   const rawSpawnY = getProp(map.properties, 'spawnY');
@@ -361,6 +394,7 @@ export function parseTiledMap(raw: unknown): ParsedFloorplan {
     doors,
     privateZones,
     interactables,
+    billboardSlots,
     defaultSpawn,
   };
 }

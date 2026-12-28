@@ -9,9 +9,17 @@
  */
 
 import type {
+  AuditLogEntry,
+  BillboardSlot,
   ChatChannel,
   ChatMessage,
+  DynamicPrivateRoom,
+  Permission,
+  PosterItem,
   PrivateRoomState,
+  ReportEntry,
+  RoomAccessSnapshot,
+  StageModState,
   VideoLayoutMode,
 } from '@collab/shared';
 import type { LocalVideoTrack, RemoteVideoTrack } from 'livekit-client';
@@ -145,6 +153,30 @@ export interface RoomStoreState {
   activeSpeakers: readonly string[];
   peerVolumes: Record<string, number>;
   cameraTracks: Record<string, CameraTrackState>;
+  // R1.1–R1.6 RBAC, dynamic private rooms, billboards, moderation, blocks, reports
+  accessSnapshot: RoomAccessSnapshot | null;
+  creatorToken: string | null;
+  auditLog: readonly AuditLogEntry[];
+  dynamicPrivateRooms: readonly DynamicPrivateRoom[];
+  activeDynamicRoomId: string | null;
+  dynamicChatMessages: Record<string, readonly ChatMessage[]>;
+  posters: readonly PosterItem[];
+  placePosterMode: boolean;
+  activeBillboardSlot: BillboardSlot | null;
+  blockedByMe: readonly string[];
+  mutuallyBlocked: readonly string[];
+  reports: readonly ReportEntry[];
+  stageModStates: Record<string, StageModState>;
+  megaphoneBanner: { readonly userId: string; readonly displayName: string } | null;
+  serverMutedBanner: string | null;
+  rolesModalOpen: boolean;
+  modQueueOpen: boolean;
+  reportModalTarget: {
+    readonly targetType: 'user' | 'chat_message' | 'poster';
+    readonly targetId: string;
+    readonly label: string;
+  } | null;
+  contextMenuTarget: { readonly userId: string; readonly displayName: string; readonly x: number; readonly y: number } | null;
   remotePeers: Record<string, RemotePeerState>;
 
   // Actions
@@ -212,6 +244,25 @@ export interface RoomStoreState {
   applyRemotePosition: (userId: string, x: number, y: number, seq: number, ts: number) => boolean;
   setPeerSeat: (userId: string, seatId: string | null) => void;
   removeRemotePeer: (userId: string) => void;
+  setAccessSnapshot: (snapshot: RoomAccessSnapshot | null) => void;
+  setCreatorToken: (token: string | null) => void;
+  setAuditLog: (entries: readonly AuditLogEntry[]) => void;
+  setDynamicPrivateRooms: (rooms: readonly DynamicPrivateRoom[]) => void;
+  setActiveDynamicRoomId: (id: string | null) => void;
+  appendDynamicChatMessage: (privateRoomId: string, msg: ChatMessage) => void;
+  setPosters: (posters: readonly PosterItem[]) => void;
+  setPlacePosterMode: (active: boolean) => void;
+  setActiveBillboardSlot: (slot: BillboardSlot | null) => void;
+  setBlockState: (blockedByMe: readonly string[], mutuallyBlocked: readonly string[]) => void;
+  setReports: (reports: readonly ReportEntry[]) => void;
+  setStageModState: (state: StageModState) => void;
+  setMegaphoneBanner: (banner: { readonly userId: string; readonly displayName: string } | null) => void;
+  setServerMutedBanner: (banner: string | null) => void;
+  setRolesModalOpen: (open: boolean) => void;
+  setModQueueOpen: (open: boolean) => void;
+  setReportModalTarget: (target: RoomStoreState['reportModalTarget']) => void;
+  setContextMenuTarget: (target: RoomStoreState['contextMenuTarget']) => void;
+  markChatMessageDeleted: (messageId: string) => void;
   resetSession: () => void;
 }
 
@@ -274,6 +325,25 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   activeSpeakers: [],
   peerVolumes: {},
   cameraTracks: {},
+  accessSnapshot: null,
+  creatorToken: null,
+  auditLog: [],
+  dynamicPrivateRooms: [],
+  activeDynamicRoomId: null,
+  dynamicChatMessages: {},
+  posters: [],
+  placePosterMode: false,
+  activeBillboardSlot: null,
+  blockedByMe: [],
+  mutuallyBlocked: [],
+  reports: [],
+  stageModStates: {},
+  megaphoneBanner: null,
+  serverMutedBanner: null,
+  rolesModalOpen: false,
+  modQueueOpen: false,
+  reportModalTarget: null,
+  contextMenuTarget: null,
   remotePeers: {},
 
   setRoomName: (roomName) => set({ roomName }),
@@ -613,6 +683,44 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
       };
     }),
 
+  setAccessSnapshot: (accessSnapshot) => set({ accessSnapshot }),
+  setCreatorToken: (creatorToken) => set({ creatorToken }),
+  setAuditLog: (auditLog) => set({ auditLog }),
+  setDynamicPrivateRooms: (dynamicPrivateRooms) => set({ dynamicPrivateRooms }),
+  setActiveDynamicRoomId: (activeDynamicRoomId) => set({ activeDynamicRoomId }),
+  appendDynamicChatMessage: (privateRoomId, msg) =>
+    set((state) => {
+      const existing = state.dynamicChatMessages[privateRoomId] ?? [];
+      if (existing.some((m) => m.id === msg.id)) return state;
+      return {
+        dynamicChatMessages: {
+          ...state.dynamicChatMessages,
+          [privateRoomId]: [...existing.slice(-199), msg],
+        },
+      };
+    }),
+  setPosters: (posters) => set({ posters }),
+  setPlacePosterMode: (placePosterMode) => set({ placePosterMode }),
+  setActiveBillboardSlot: (activeBillboardSlot) => set({ activeBillboardSlot }),
+  setBlockState: (blockedByMe, mutuallyBlocked) => set({ blockedByMe, mutuallyBlocked }),
+  setReports: (reports) => set({ reports }),
+  setStageModState: (stageState) =>
+    set((state) => ({
+      stageModStates: { ...state.stageModStates, [stageState.zoneId]: stageState },
+    })),
+  setMegaphoneBanner: (megaphoneBanner) => set({ megaphoneBanner }),
+  setServerMutedBanner: (serverMutedBanner) => set({ serverMutedBanner }),
+  setRolesModalOpen: (rolesModalOpen) => set({ rolesModalOpen }),
+  setModQueueOpen: (modQueueOpen) => set({ modQueueOpen }),
+  setReportModalTarget: (reportModalTarget) => set({ reportModalTarget }),
+  setContextMenuTarget: (contextMenuTarget) => set({ contextMenuTarget }),
+  markChatMessageDeleted: (messageId) =>
+    set((state) => ({
+      chatMessages: state.chatMessages.map((m) =>
+        m.id === messageId ? { ...m, body: 'Message removed by moderator', deletedByMod: true } : m,
+      ),
+    })),
+
   resetSession: () =>
     set({
       connectionStatus: 'idle',
@@ -640,6 +748,25 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
       unreadCounts: { ...EMPTY_CHANNEL_COUNTS },
       mentionCounts: { ...EMPTY_CHANNEL_COUNTS },
       unreadMessageIds: {},
+      accessSnapshot: null,
+      creatorToken: null,
+      auditLog: [],
+      dynamicPrivateRooms: [],
+      activeDynamicRoomId: null,
+      dynamicChatMessages: {},
+      posters: [],
+      placePosterMode: false,
+      activeBillboardSlot: null,
+      blockedByMe: [],
+      mutuallyBlocked: [],
+      reports: [],
+      stageModStates: {},
+      megaphoneBanner: null,
+      serverMutedBanner: null,
+      rolesModalOpen: false,
+      modQueueOpen: false,
+      reportModalTarget: null,
+      contextMenuTarget: null,
       remotePeers: {},
     }),
 }));

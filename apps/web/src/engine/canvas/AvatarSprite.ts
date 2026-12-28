@@ -148,6 +148,8 @@ export interface AvatarNameplateMeta {
   readonly isOwner?: boolean | undefined;
   readonly isMuted?: boolean | undefined;
   readonly inVideoCall?: boolean | undefined;
+  readonly roleBadgeName?: string | undefined;
+  readonly roleBadgeColor?: string | undefined;
 }
 
 /** Options controlling `AvatarSprite` creation and visual styling. */
@@ -353,20 +355,22 @@ export class AvatarSprite {
 
   /**
    * Updates the crisp pixel nameplate pill and role indicator icons
-   * (owner crown, muted mic-off badge, in-video-call camera dot).
+   * (owner crown, R1.1 role badge chip, muted mic-off badge, in-video-call dot).
    */
   setMeta(meta: AvatarNameplateMeta): void {
-    const key = `${meta.displayName}|${meta.isOwner ? 1 : 0}|${meta.isMuted ? 1 : 0}|${meta.inVideoCall ? 1 : 0}`;
+    const key = `${meta.displayName}|${meta.isOwner ? 1 : 0}|${meta.isMuted ? 1 : 0}|${meta.inVideoCall ? 1 : 0}|${meta.roleBadgeName ?? ''}|${meta.roleBadgeColor ?? ''}`;
     if (key === this.lastMetaKey || this.destroyed) return;
     this.lastMetaKey = key;
 
     const prefix = meta.isOwner ? '★ ' : '';
+    const roleTag = meta.roleBadgeName ? ` [${meta.roleBadgeName}]` : '';
     const suffix = meta.isMuted ? ' [M]' : '';
-    const label = `${prefix}${meta.displayName}${suffix}`;
+    const label = `${prefix}${meta.displayName}${roleTag}${suffix}`;
     this.nameplateText.text = label;
 
+    const hasDot = Boolean(meta.inVideoCall || meta.roleBadgeColor);
     const textW = Math.max(28, label.length * 6.4);
-    const pillW = Math.ceil(textW + (meta.inVideoCall ? 18 : 10));
+    const pillW = Math.ceil(textW + (hasDot ? 18 : 10));
     const pillH = 16;
     const pillY = -48;
 
@@ -378,10 +382,13 @@ export class AvatarSprite {
       .fill({ color: COLORS.uiPanel.hex, alpha: 0.88 });
 
     this.roleDot.clear();
-    if (meta.inVideoCall) {
+    if (hasDot) {
+      const dotColor = meta.inVideoCall
+        ? COLORS.zoneHighlight.hex
+        : (meta.roleBadgeColor ?? COLORS.avatarRemote.hex);
       this.roleDot
         .circle(-pillW / 2 + 7, pillY + pillH / 2, 3)
-        .fill({ color: COLORS.zoneHighlight.hex });
+        .fill({ color: dotColor });
       this.nameplateText.position.set(4, pillY + pillH / 2);
     } else {
       this.nameplateText.position.set(0, pillY + pillH / 2);
