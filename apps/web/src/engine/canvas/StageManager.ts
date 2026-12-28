@@ -1,13 +1,15 @@
 /**
  * @fileoverview Manages the PixiJS v8 `Application` lifecycle, grid background
- * rendering, local avatar circle, and delta-time ticker movement loop.
+ * rendering, local and remote avatar circles, and delta-time ticker movement loop.
  * @module @collab/web/engine/canvas/StageManager
  * @see Step 1.2 — PixiJS v8 stage initialization and delta-time local movement
+ * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  */
 
-import { Application, Graphics, type Ticker } from 'pixi.js';
+import { Application, Container, Graphics, type Ticker } from 'pixi.js';
 import { COLORS } from '../../config/colors.config';
 import { PHYSICS_CONFIG } from '../../config/physics.config';
+import type { RemotePeerState } from '../../store/useRoomStore';
 import { InputController } from './InputController';
 
 /** Spacing between rendered world grid lines (unit: pixels). */
@@ -33,6 +35,8 @@ export class StageManager {
   private readonly input = new InputController();
   private app: Application | null = null;
   private gridGraphics: Graphics | null = null;
+  private remoteLayer: Container | null = null;
+  private readonly remoteAvatars = new Map<string, Graphics>();
   private avatarGraphics: Graphics | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private destroyed = false;
@@ -108,6 +112,9 @@ export class StageManager {
     this.drawGrid(app.screen.width, app.screen.height);
     app.stage.addChild(this.gridGraphics);
 
+    this.remoteLayer = new Container();
+    app.stage.addChild(this.remoteLayer);
+
     this.avatarX = app.screen.width / 2;
     this.avatarY = app.screen.height / 2;
 
@@ -159,6 +166,39 @@ export class StageManager {
   }
 
   /**
+   * Synchronizes rendered remote avatar circles with the latest room peer map.
+   */
+  syncRemotePeers(peers: Record<string, RemotePeerState>): void {
+    const layer = this.remoteLayer;
+    if (this.destroyed || !layer) {
+      return;
+    }
+
+    // Remove disconnected avatars and destroy their GPU geometry.
+    for (const [peerId, graphic] of this.remoteAvatars) {
+      if (!(peerId in peers)) {
+        layer.removeChild(graphic);
+        graphic.destroy();
+        this.remoteAvatars.delete(peerId);
+      }
+    }
+
+    // Create or reposition active remote peer avatar circles.
+    for (const peer of Object.values(peers)) {
+      let graphic = this.remoteAvatars.get(peer.userId);
+      if (!graphic) {
+        graphic = new Graphics();
+        graphic
+          .circle(0, 0, PHYSICS_CONFIG.avatarRadius)
+          .fill({ color: COLORS.avatarRemote.hex });
+        layer.addChild(graphic);
+        this.remoteAvatars.set(peer.userId, graphic);
+      }
+      graphic.position.set(peer.x, peer.y);
+    }
+  }
+
+  /**
    * Tears down listeners, observers, ticker callbacks, and the PixiJS v8
    * WebGL renderer/context without leaking GPU resources.
    */
@@ -174,6 +214,9 @@ export class StageManager {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
     }
+
+    this.remoteAvatars.clear();
+    this.remoteLayer = null;
 
     if (this.app) {
       this.app.ticker.remove(this.handleTick);

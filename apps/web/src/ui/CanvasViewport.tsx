@@ -1,14 +1,16 @@
 /**
  * @fileoverview React 19 viewport component that hosts the PixiJS v8 stage with
- * StrictMode-safe async initialization and WebGL context cleanup.
+ * StrictMode-safe async initialization, remote avatar syncing, and HUD readout.
  * @module @collab/web/ui/CanvasViewport
  * @see Step 1.2 — PixiJS v8 stage initialization and delta-time local movement
+ * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  */
 
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { COLORS } from '../config/colors.config';
 import { PHYSICS_CONFIG } from '../config/physics.config';
 import { StageManager } from '../engine/canvas/StageManager';
+import { useRoomStore } from '../store/useRoomStore';
 
 interface AvatarReadout {
   readonly x: number;
@@ -16,11 +18,13 @@ interface AvatarReadout {
 }
 
 /**
- * Full-viewport PixiJS v8 canvas host with a lightweight coordinate HUD.
+ * Full-viewport PixiJS v8 canvas host synced with `useRoomStore`.
  */
 export function CanvasViewport(): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<StageManager | null>(null);
   const [position, setPosition] = useState<AvatarReadout>({ x: 0, y: 0 });
+  const remotePeers = useRoomStore((s) => s.remotePeers);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -33,12 +37,14 @@ export function CanvasViewport(): ReactElement {
     // or leaks an active WebGL context.
     let aborted = false;
     const stage = new StageManager();
+    stageRef.current = stage;
 
     void stage.init(
       container,
       () => aborted,
       (x, y) => {
         if (!aborted) {
+          useRoomStore.getState().setLocalPosition(x, y);
           setPosition({ x: Math.round(x), y: Math.round(y) });
         }
       },
@@ -46,9 +52,14 @@ export function CanvasViewport(): ReactElement {
 
     return () => {
       aborted = true;
+      stageRef.current = null;
       stage.destroy();
     };
   }, []);
+
+  useEffect(() => {
+    stageRef.current?.syncRemotePeers(remotePeers);
+  }, [remotePeers]);
 
   return (
     <div

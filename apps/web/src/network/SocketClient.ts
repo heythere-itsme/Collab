@@ -1,0 +1,112 @@
+/**
+ * @fileoverview Socket.IO client managing room join/leave signaling and peer
+ * roster snapshots synchronized into `useRoomStore`.
+ * @module @collab/web/network/SocketClient
+ * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
+ */
+
+import type { RoomJoinEvent, RoomLeaveEvent, RoomSnapshotEvent } from '@collab/shared';
+import { io, type Socket } from 'socket.io-client';
+import { useRoomStore } from '../store/useRoomStore';
+
+/** Default backend server URL used when `VITE_SERVER_URL` is not configured. */
+export const DEFAULT_SERVER_URL = 'http://localhost:3001';
+
+/**
+ * Resolves the configured server origin for REST and Socket.IO calls.
+ */
+export function getServerUrl(): string {
+  const configured = import.meta.env.VITE_SERVER_URL as string | undefined;
+  return configured && configured.trim().length > 0 ? configured.trim() : DEFAULT_SERVER_URL;
+}
+
+/**
+ * Wraps a single `socket.io-client` connection for room presence signaling.
+ */
+export class SocketClient {
+  private socket: Socket | null = null;
+  private activeRoomId: string | null = null;
+  private activeUserId: string | null = null;
+
+  /**
+   * Connects to the Socket.IO server and joins `roomId` with initial metadata.
+   */
+  connect(roomId: string, userId: string, displayName: string): void {
+    this.disconnect();
+
+    this.activeRoomId = roomId;
+    this.activeUserId = userId;
+
+    const socket = io(getServerUrl(), {
+      transports: ['websocket', 'polling'],
+      withCredentials: true,
+      autoConnect: true,
+    });
+
+    socket.on('connect', () => {
+      const { localPosition } = useRoomStore.getState();
+      socket.emit('room:join', {
+        roomId,
+        userId,
+        displayName,
+        transform: { position: localPosition },
+      });
+    });
+
+    socket.on('room:snapshot', (event: RoomSnapshotEvent) => {
+      const store = useRoomStore.getState();
+      for (const member of event.members) {
+        if (member.userId !== userId) {
+          store.upsertRemotePeer({
+            userId: member.userId,
+            displayName: member.displayName,
+            x: member.transform.position.x,
+            y: member.transform.position.y,
+          });
+        }
+      }
+    });
+
+    socket.on('room:join', (event: RoomJoinEvent) => {
+      if (event.member.userId !== userId) {
+        useRoomStore.getState().upsertRemotePeer({
+          userId: event.member.userId,
+          displayName: event.member.displayName,
+          x: event.member.transform.position.x,
+          y: event.member.transform.position.y,
+        });
+      }
+    });
+
+    socket.on('room:leave', (event: RoomLeaveEvent) => {
+      useRoomStore.getState().removeRemotePeer(event.userId);
+    });
+
+    this.socket = socket;
+  }
+
+  /**
+   * Emits `room:leave` (if joined) and tears down the Socket.IO connection.
+   */
+  disconnect(): void {
+    if (!this.socket) {
+      return;
+    }
+
+    if (this.activeRoomId && this.activeUserId && this.socket.connected) {
+      this.socket.emit('room:leave', {
+        roomId: this.activeRoomId,
+        userId: this.activeUserId,
+      });
+    }
+
+    this.socket.removeAllListeners();
+    this.socket.disconnect();
+    this.socket = null;
+    this.activeRoomId = null;
+    this.activeUserId = null;
+  }
+}
+
+/** Shared singleton Socket.IO client instance for the active room session. */
+export const socketClient = new SocketClient();
