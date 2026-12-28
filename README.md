@@ -1,5 +1,7 @@
 # Collab Office — 2D Spatial Audio Collaboration Platform
 
+> Project for the WFH colleagues, place for them to meet and engage in a simulated office environment.
+
 Real-time virtual office powered by **PixiJS v8**, **Web Audio HRTF spatialization**, **LiveKit WebRTC**, **Socket.IO**, and **React 19**. Walk across a Tiled office floorplan with smooth AABB wall-sliding collisions, talk with directional 3D audio and wall-occlusion muffling, step into sound-isolated private booths, share screens via proximity-scoped PiP, and chat securely through server-enforced proximity filtering.
 
 Includes a **one-click offline Solo Demo** that runs 100% client-side with synthesized AI bots routed through the real `PannerNode` + `BiquadFilterNode` DSP graph — no Docker or backend required.
