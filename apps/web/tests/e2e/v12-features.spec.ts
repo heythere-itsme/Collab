@@ -77,12 +77,12 @@ test.describe('Milestone v1.2 features E2E', () => {
     // Owner teleports to Private Vault A via minimap and locks it.
     await pageA.getByRole('button', { name: /Private Vault A/i }).click();
     await pageA.getByRole('button', { name: 'Claim & Lock Room' }).click();
-    await expect(pageA.getByText(/Locked •/i)).toBeVisible();
+    await expect(pageA.getByText(/Locked • \d+ inside/i)).toBeVisible();
 
     // Global chat with hashtag filter
     await pageA.getByRole('button', { name: /Open chat hub/i }).click();
     await pageA.getByRole('tab', { name: /Global/i }).click();
-    await pageA.getByLabel('Chat message').fill('Release notes #eng');
+    await pageA.getByRole('textbox', { name: 'Chat message' }).fill('Release notes #eng');
     await pageA.getByRole('button', { name: 'Send' }).click();
     await expect(pageB.getByRole('button', { name: /Open chat hub/i })).toBeVisible();
 

@@ -72,7 +72,7 @@ test.describe('Collab Office multi-peer E2E', () => {
     await peerA.getByRole('tab', { name: /Private/i }).click();
     await peerB.getByRole('button', { name: /Open chat hub/i }).click();
     await peerB.getByRole('tab', { name: /Private/i }).click();
-    await peerA.getByLabel('Chat message').fill('booth-only-secret');
+    await peerA.getByRole('textbox', { name: 'Chat message' }).fill('booth-only-secret');
     await peerA.getByRole('button', { name: 'Send' }).click();
 
     await expect(peerA.getByText('booth-only-secret')).toBeVisible();
