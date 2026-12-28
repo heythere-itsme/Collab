@@ -1,15 +1,22 @@
 /**
- * @fileoverview Manages the PixiJS v8 `Application` lifecycle, grid background
- * rendering, local and remote avatar circles, and delta-time ticker movement loop.
+ * @fileoverview Manages the PixiJS v8 `Application` lifecycle, Tiled floorplan
+ * rendering (grid, floors, walls, private zones), local/remote avatar circles,
+ * and split-axis AABB wall-sliding movement loop.
  * @module @collab/web/engine/canvas/StageManager
  * @see Step 1.2 — PixiJS v8 stage initialization and delta-time local movement
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
+ * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
  */
 
-import { Application, Container, Graphics, type Ticker } from 'pixi.js';
+import { Application, Container, Graphics, Text, type Ticker } from 'pixi.js';
+import { ASSETS_MANIFEST } from '../../config/assets.manifest';
 import { COLORS } from '../../config/colors.config';
 import { PHYSICS_CONFIG } from '../../config/physics.config';
 import type { RemotePeerState } from '../../store/useRoomStore';
+import { spatialAudioEngine } from '../audio/SpatialAudioEngine';
+import { CollisionSystem } from '../physics/CollisionSystem';
+import { loadTiledMap, type ParsedFloorplan } from '../physics/TiledMapParser';
+import { ZoneManager } from '../physics/ZoneManager';
 import { InputController } from './InputController';
 
 /** Spacing between rendered world grid lines (unit: pixels). */
@@ -19,28 +26,47 @@ const GRID_SPACING_PX = 64;
 const MAX_DELTA_SECONDS = 0.1;
 
 /** Subtle line stroke alpha for background grid lines (unit: dimensionless 0..1). */
-const GRID_ALPHA = 0.45;
+const GRID_ALPHA = 0.35;
 
 /** Stroke width for background grid lines (unit: pixels). */
 const GRID_LINE_WIDTH_PX = 1;
 
+/** Translucent fill alpha for private zone polygons (unit: dimensionless 0..1). */
+const ZONE_FILL_ALPHA = 0.14;
+
+/** Border stroke alpha for private zone polygons (unit: dimensionless 0..1). */
+const ZONE_STROKE_ALPHA = 0.85;
+
+/** Border stroke width for private zone polygons (unit: pixels). */
+const ZONE_STROKE_WIDTH_PX = 2;
+
 /** Callback invoked whenever the local avatar's position changes. */
 export type PositionListener = (x: number, y: number) => void;
 
+/** Callback invoked whenever the local avatar's stabilized private zone changes. */
+export type ZoneChangeListener = (zoneLabel: string | null) => void;
+
 /**
  * Owns a single PixiJS v8 stage instance and encapsulates StrictMode-safe
- * async initialization, resize handling, and full WebGL teardown.
+ * async initialization, Tiled map loading, collisions, zones, and teardown.
  */
 export class StageManager {
   private readonly input = new InputController();
   private app: Application | null = null;
   private gridGraphics: Graphics | null = null;
+  private mapLayer: Container | null = null;
   private remoteLayer: Container | null = null;
   private readonly remoteAvatars = new Map<string, Graphics>();
   private avatarGraphics: Graphics | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private collisionSystem: CollisionSystem | null = null;
+  private zoneManager: ZoneManager | null = null;
+  private worldWidthPx = 0;
+  private worldHeightPx = 0;
   private destroyed = false;
   private onPositionChange: PositionListener | null = null;
+  private onZoneChange: ZoneChangeListener | null = null;
+  private lastReportedZone: string | null = null;
 
   private avatarX = 0;
   private avatarY = 0;
@@ -56,36 +82,61 @@ export class StageManager {
     const dt = Math.min(Math.max(rawDtSeconds, 0), MAX_DELTA_SECONDS);
 
     const dir = this.input.getMovementVector();
-    if (dir.x === 0 && dir.y === 0) {
-      return;
+    if (dir.x !== 0 || dir.y !== 0) {
+      const speed = PHYSICS_CONFIG.movementSpeed;
+      const radius = PHYSICS_CONFIG.avatarRadius;
+      const deltaX = dir.x * speed * dt;
+      const deltaY = dir.y * speed * dt;
+
+      let nextX: number;
+      let nextY: number;
+
+      if (this.collisionSystem) {
+        const resolved = this.collisionSystem.resolveMove(
+          this.avatarX,
+          this.avatarY,
+          deltaX,
+          deltaY,
+          radius,
+        );
+        nextX = resolved.x;
+        nextY = resolved.y;
+      } else {
+        const maxW = this.app.screen.width;
+        const maxH = this.app.screen.height;
+        nextX = Math.min(Math.max(this.avatarX + deltaX, radius), Math.max(radius, maxW - radius));
+        nextY = Math.min(Math.max(this.avatarY + deltaY, radius), Math.max(radius, maxH - radius));
+      }
+
+      if (nextX !== this.avatarX || nextY !== this.avatarY) {
+        this.avatarX = nextX;
+        this.avatarY = nextY;
+        this.avatarGraphics.position.set(this.avatarX, this.avatarY);
+        this.onPositionChange?.(this.avatarX, this.avatarY);
+      }
     }
 
-    const speed = PHYSICS_CONFIG.movementSpeed;
-    const radius = PHYSICS_CONFIG.avatarRadius;
-    const maxW = this.app.screen.width;
-    const maxH = this.app.screen.height;
-
-    const nextX = Math.min(Math.max(this.avatarX + dir.x * speed * dt, radius), Math.max(radius, maxW - radius));
-    const nextY = Math.min(Math.max(this.avatarY + dir.y * speed * dt, radius), Math.max(radius, maxH - radius));
-
-    if (nextX !== this.avatarX || nextY !== this.avatarY) {
-      this.avatarX = nextX;
-      this.avatarY = nextY;
-      this.avatarGraphics.position.set(this.avatarX, this.avatarY);
-      this.onPositionChange?.(this.avatarX, this.avatarY);
+    // Always tick zone debounce even when stationary so leaving a booth commits cleanly.
+    const activeZone = spatialAudioEngine.refreshZoneIsolation();
+    if (activeZone !== this.lastReportedZone) {
+      this.lastReportedZone = activeZone;
+      this.onZoneChange?.(this.zoneManager?.getZoneLabel(activeZone) ?? null);
     }
   };
 
   /**
-   * Asynchronously initializes PixiJS v8 inside `container`, guarding against
-   * unmount/abort during `await app.init()` (e.g. React 19 StrictMode).
+   * Asynchronously initializes PixiJS v8 inside `container`, loads the Tiled
+   * floorplan, guarantees a collision-free spawn, and guards against
+   * unmount/abort during async setup (e.g. React 19 StrictMode).
    */
   async init(
     container: HTMLElement,
     shouldAbort: () => boolean,
     onPositionChange?: PositionListener,
+    onZoneChange?: ZoneChangeListener,
   ): Promise<void> {
     this.onPositionChange = onPositionChange ?? null;
+    this.onZoneChange = onZoneChange ?? null;
 
     const app = new Application();
     await app.init({
@@ -105,18 +156,56 @@ export class StageManager {
       return;
     }
 
+    let floorplan: ParsedFloorplan | null = null;
+    try {
+      floorplan = await loadTiledMap(ASSETS_MANIFEST.tilemaps.officeFloor.path);
+    } catch {
+      // Fall back to an open unbounded grid when running without the map asset.
+      floorplan = null;
+    }
+
+    if (this.destroyed || shouldAbort()) {
+      app.destroy(true, { children: true });
+      return;
+    }
+
     this.app = app;
     container.appendChild(app.canvas);
 
+    this.worldWidthPx = floorplan ? floorplan.widthPx : app.screen.width;
+    this.worldHeightPx = floorplan ? floorplan.heightPx : app.screen.height;
+
     this.gridGraphics = new Graphics();
-    this.drawGrid(app.screen.width, app.screen.height);
+    this.drawGrid(Math.max(app.screen.width, this.worldWidthPx), Math.max(app.screen.height, this.worldHeightPx));
     app.stage.addChild(this.gridGraphics);
+
+    this.mapLayer = new Container();
+    app.stage.addChild(this.mapLayer);
+
+    if (floorplan) {
+      this.renderFloorplan(floorplan);
+      this.collisionSystem = new CollisionSystem(
+        floorplan.walls,
+        floorplan.widthPx,
+        floorplan.heightPx,
+      );
+      this.zoneManager = new ZoneManager(floorplan.privateZones);
+      const safeSpawn = this.collisionSystem.findSafeSpawn(
+        floorplan.defaultSpawn,
+        PHYSICS_CONFIG.avatarRadius,
+      );
+      this.avatarX = safeSpawn.x;
+      this.avatarY = safeSpawn.y;
+      // Seed listener position before attaching ZoneManager so spawn zone commits immediately.
+      spatialAudioEngine.setListenerPosition(this.avatarX, this.avatarY);
+      spatialAudioEngine.attachZoneManager(this.zoneManager);
+    } else {
+      this.avatarX = app.screen.width / 2;
+      this.avatarY = app.screen.height / 2;
+    }
 
     this.remoteLayer = new Container();
     app.stage.addChild(this.remoteLayer);
-
-    this.avatarX = app.screen.width / 2;
-    this.avatarY = app.screen.height / 2;
 
     this.avatarGraphics = new Graphics();
     this.avatarGraphics
@@ -126,17 +215,84 @@ export class StageManager {
     app.stage.addChild(this.avatarGraphics);
 
     this.onPositionChange?.(this.avatarX, this.avatarY);
+    const initialZone = spatialAudioEngine.getListenerZone();
+    this.lastReportedZone = initialZone;
+    this.onZoneChange?.(this.zoneManager?.getZoneLabel(initialZone) ?? null);
 
     this.resizeObserver = new ResizeObserver(() => {
       if (this.destroyed || !this.app) {
         return;
       }
-      this.drawGrid(this.app.screen.width, this.app.screen.height);
+      this.drawGrid(
+        Math.max(this.app.screen.width, this.worldWidthPx),
+        Math.max(this.app.screen.height, this.worldHeightPx),
+      );
     });
     this.resizeObserver.observe(container);
 
     this.input.attach();
     app.ticker.add(this.handleTick);
+  }
+
+  /**
+   * Renders parsed Tiled `floor`, `walls`, and `private_zones` layers strictly
+   * using palette tokens from `colors.config.ts`.
+   */
+  private renderFloorplan(floorplan: ParsedFloorplan): void {
+    const layer = this.mapLayer;
+    if (!layer) {
+      return;
+    }
+
+    const floorGraphics = new Graphics();
+    for (const floor of floorplan.floors) {
+      floorGraphics
+        .rect(floor.x, floor.y, floor.width, floor.height)
+        .stroke({ color: COLORS.wallFill.hex, width: GRID_LINE_WIDTH_PX, alpha: 0.5 });
+    }
+    layer.addChild(floorGraphics);
+
+    const zonesGraphics = new Graphics();
+    const labelNodes: Text[] = [];
+    for (const zone of floorplan.privateZones) {
+      const flatPoints: number[] = [];
+      for (const pt of zone.polygon) {
+        flatPoints.push(pt.x, pt.y);
+      }
+      if (flatPoints.length >= 6) {
+        zonesGraphics
+          .poly(flatPoints, true)
+          .fill({ color: COLORS.zoneHighlight.hex, alpha: ZONE_FILL_ALPHA })
+          .stroke({
+            color: COLORS.zoneHighlight.hex,
+            width: ZONE_STROKE_WIDTH_PX,
+            alpha: ZONE_STROKE_ALPHA,
+          });
+      }
+
+      const label = new Text({
+        text: zone.label,
+        style: {
+          fill: COLORS.zoneHighlight.hex,
+          fontSize: 13,
+          fontWeight: '600',
+        },
+      });
+      label.position.set(zone.bounds.x + 12, zone.bounds.y + 10);
+      labelNodes.push(label);
+    }
+    layer.addChild(zonesGraphics);
+    for (const label of labelNodes) {
+      layer.addChild(label);
+    }
+
+    const wallsGraphics = new Graphics();
+    for (const wall of floorplan.walls) {
+      wallsGraphics
+        .rect(wall.x, wall.y, wall.width, wall.height)
+        .fill({ color: COLORS.wallFill.hex });
+    }
+    layer.addChild(wallsGraphics);
   }
 
   /**
@@ -199,8 +355,8 @@ export class StageManager {
   }
 
   /**
-   * Tears down listeners, observers, ticker callbacks, and the PixiJS v8
-   * WebGL renderer/context without leaking GPU resources.
+   * Tears down listeners, observers, ticker callbacks, zone bindings, and the
+   * PixiJS v8 WebGL renderer/context without leaking GPU resources.
    */
   destroy(): void {
     if (this.destroyed) {
@@ -209,6 +365,9 @@ export class StageManager {
 
     this.destroyed = true;
     this.input.detach();
+    spatialAudioEngine.attachZoneManager(null);
+    this.collisionSystem = null;
+    this.zoneManager = null;
 
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
@@ -217,6 +376,7 @@ export class StageManager {
 
     this.remoteAvatars.clear();
     this.remoteLayer = null;
+    this.mapLayer = null;
 
     if (this.app) {
       this.app.ticker.remove(this.handleTick);
@@ -227,5 +387,6 @@ export class StageManager {
     this.gridGraphics = null;
     this.avatarGraphics = null;
     this.onPositionChange = null;
+    this.onZoneChange = null;
   }
 }

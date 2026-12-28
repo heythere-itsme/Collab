@@ -5,6 +5,7 @@
  * @see Step 1.2 — PixiJS v8 stage initialization and delta-time local movement
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
+ * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
  */
 
 import { useEffect, useRef, useState, type ReactElement } from 'react';
@@ -26,6 +27,7 @@ export function CanvasViewport(): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<StageManager | null>(null);
   const [position, setPosition] = useState<AvatarReadout>({ x: 0, y: 0 });
+  const [zoneLabel, setZoneLabel] = useState<string | null>(null);
   const remotePeers = useRoomStore((s) => s.remotePeers);
 
   useEffect(() => {
@@ -49,6 +51,11 @@ export function CanvasViewport(): ReactElement {
           useRoomStore.getState().setLocalPosition(x, y);
           spatialAudioEngine.setListenerPosition(x, y);
           setPosition({ x: Math.round(x), y: Math.round(y) });
+        }
+      },
+      (label) => {
+        if (!aborted) {
+          setZoneLabel(label);
         }
       },
     );
@@ -97,8 +104,11 @@ export function CanvasViewport(): ReactElement {
           userSelect: 'none',
         }}
       >
-        Pos: ({position.x}, {position.y}) &middot; WASD / Arrows &middot;{' '}
-        {PHYSICS_CONFIG.movementSpeed} px/s
+        Pos: ({position.x}, {position.y}) &middot;{' '}
+        <span style={{ color: zoneLabel ? COLORS.zoneHighlight.hex : COLORS.avatarLocal.hex }}>
+          {zoneLabel ?? 'Open Floor'}
+        </span>{' '}
+        &middot; WASD / Arrows &middot; {PHYSICS_CONFIG.movementSpeed} px/s
       </aside>
     </div>
   );

@@ -4,15 +4,19 @@
  * LiveKit audio tracks.
  * @module @collab/web/engine/audio/SpatialAudioEngine
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
+ * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
  */
 
 import { PHYSICS_CONFIG } from '../../config/physics.config';
+import type { ZoneManager } from '../physics/ZoneManager';
 import {
   PeerAudioGraph,
   POSITION_SMOOTHING_TIME_CONSTANT_S,
   type PeerAudioGraphFactories,
   type WorldPoint2D,
 } from './PeerAudioGraph';
+
+const LISTENER_ENTITY_ID = '__listener__';
 
 /** Optional runtime factories for testing `SpatialAudioEngine` outside browsers. */
 export interface SpatialAudioEngineOptions extends PeerAudioGraphFactories {
@@ -53,9 +57,11 @@ export class SpatialAudioEngine {
   private readonly factories: PeerAudioGraphFactories;
 
   private context: AudioContext | null = null;
+  private zoneManager: ZoneManager | null = null;
   private readonly peers = new Map<string, PeerAudioGraph>();
   private readonly peerPositions = new Map<string, WorldPoint2D>();
   private listenerPosition: WorldPoint2D = { x: 0, y: 0 };
+  private listenerZone: string | null = null;
   private masterGain = 1;
 
   constructor(options: SpatialAudioEngineOptions = {}) {
@@ -85,11 +91,75 @@ export class SpatialAudioEngine {
   }
 
   /**
+   * Attaches a `ZoneManager` so private-zone isolation smoothly ramps outside
+   * peers' `GainNode`s to `0` (and back to `1` when matching the listener zone).
+   */
+  attachZoneManager(zoneManager: ZoneManager | null): void {
+    this.zoneManager = zoneManager;
+    if (this.zoneManager) {
+      this.listenerZone = this.zoneManager.updateEntityPosition(
+        LISTENER_ENTITY_ID,
+        this.listenerPosition,
+      );
+      for (const [peerId, pos] of this.peerPositions) {
+        this.zoneManager.updateEntityPosition(peerId, pos);
+      }
+    } else {
+      this.listenerZone = null;
+    }
+    this.applyAllPeerGains();
+  }
+
+  /**
+   * Returns the listener's current stabilized private zone name (or `null` for open floor).
+   */
+  getListenerZone(): string | null {
+    return this.listenerZone;
+  }
+
+  /**
+   * Re-evaluates debounced zone transitions even while avatars stand stationary,
+   * smoothly ramping affected `GainNode`s when a zone change commits.
+   */
+  refreshZoneIsolation(): string | null {
+    if (!this.zoneManager) {
+      return null;
+    }
+
+    const nextListenerZone = this.zoneManager.updateEntityPosition(
+      LISTENER_ENTITY_ID,
+      this.listenerPosition,
+    );
+    let changed = nextListenerZone !== this.listenerZone;
+    this.listenerZone = nextListenerZone;
+
+    for (const [peerId, pos] of this.peerPositions) {
+      const prev = this.zoneManager.getActiveZone(peerId);
+      const next = this.zoneManager.updateEntityPosition(peerId, pos);
+      if (prev !== next) {
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.applyAllPeerGains();
+    }
+
+    return this.listenerZone;
+  }
+
+  /**
    * Updates the local listener's 2D canvas coordinate, mapped to Web Audio
-   * `(x, 0, y)`, and refreshes cutoff gains for all active peers.
+   * `(x, 0, y)`, and refreshes distance + private-zone gains for all peers.
    */
   setListenerPosition(x: number, y: number): void {
     this.listenerPosition = { x, y };
+    if (this.zoneManager) {
+      this.listenerZone = this.zoneManager.updateEntityPosition(
+        LISTENER_ENTITY_ID,
+        this.listenerPosition,
+      );
+    }
 
     if (!this.context) {
       return;
@@ -109,27 +179,26 @@ export class SpatialAudioEngine {
       listener.setPosition(x, 0, y);
     }
 
-    for (const [peerId, graph] of this.peers) {
-      const peerPos = this.peerPositions.get(peerId) ?? { x: 0, y: 0 };
-      graph.setGain(computeCutoffGain(this.listenerPosition, peerPos) * this.masterGain);
-    }
+    this.applyAllPeerGains();
   }
 
   /**
    * Updates a remote peer's 2D world position `(x, y)` and smoothly steers its
-   * `PannerNode` on the XZ plane `(x, 0, y)`.
+   * `PannerNode` on the XZ plane `(x, 0, y)` plus private-zone isolation gain.
    */
   setPeerPosition(peerId: string, x: number, y: number): void {
     const nextPos: WorldPoint2D = { x, y };
     this.peerPositions.set(peerId, nextPos);
+    if (this.zoneManager) {
+      this.zoneManager.updateEntityPosition(peerId, nextPos);
+    }
 
     const graph = this.peers.get(peerId);
     if (!graph) {
       return;
     }
 
-    const targetGain = computeCutoffGain(this.listenerPosition, nextPos) * this.masterGain;
-    graph.updateTransform(nextPos, targetGain);
+    graph.updateTransform(nextPos, this.computePeerTargetGain(peerId, nextPos));
   }
 
   /**
@@ -137,10 +206,7 @@ export class SpatialAudioEngine {
    */
   setMasterGain(gain: number): void {
     this.masterGain = Math.max(0, gain);
-    for (const [peerId, graph] of this.peers) {
-      const peerPos = this.peerPositions.get(peerId) ?? { x: 0, y: 0 };
-      graph.setGain(computeCutoffGain(this.listenerPosition, peerPos) * this.masterGain);
-    }
+    this.applyAllPeerGains();
   }
 
   /**
@@ -166,7 +232,10 @@ export class SpatialAudioEngine {
     }
 
     const initialPos = this.peerPositions.get(peerId) ?? { x: 0, y: 0 };
-    const initialGain = computeCutoffGain(this.listenerPosition, initialPos) * this.masterGain;
+    if (this.zoneManager) {
+      this.zoneManager.updateEntityPosition(peerId, initialPos);
+    }
+    const initialGain = this.computePeerTargetGain(peerId, initialPos);
 
     const graph = new PeerAudioGraph({
       peerId,
@@ -199,11 +268,12 @@ export class SpatialAudioEngine {
   }
 
   /**
-   * Disposes a peer's audio graph and forgets its cached position on leave.
+   * Disposes a peer's audio graph and forgets its cached position and zone state.
    */
   removePeer(peerId: string): void {
     this.detachPeerTrack(peerId);
     this.peerPositions.delete(peerId);
+    this.zoneManager?.removeEntity(peerId);
   }
 
   /**
@@ -211,11 +281,32 @@ export class SpatialAudioEngine {
    * unlocked `AudioContext` reusable for subsequent room joins.
    */
   clearPeers(): void {
+    for (const peerId of this.peerPositions.keys()) {
+      this.zoneManager?.removeEntity(peerId);
+    }
     for (const graph of this.peers.values()) {
       graph.dispose();
     }
     this.peers.clear();
     this.peerPositions.clear();
+  }
+
+  private computePeerTargetGain(peerId: string, peerPos: WorldPoint2D): number {
+    const distanceGain = computeCutoffGain(this.listenerPosition, peerPos);
+    const zoneGain = this.zoneManager
+      ? this.zoneManager.getIsolationGain(
+          this.listenerZone,
+          this.zoneManager.getActiveZone(peerId),
+        )
+      : 1;
+    return distanceGain * zoneGain * this.masterGain;
+  }
+
+  private applyAllPeerGains(): void {
+    for (const [peerId, graph] of this.peers) {
+      const peerPos = this.peerPositions.get(peerId) ?? { x: 0, y: 0 };
+      graph.setGain(this.computePeerTargetGain(peerId, peerPos));
+    }
   }
 
   /**

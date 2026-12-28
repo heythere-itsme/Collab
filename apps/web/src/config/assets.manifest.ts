@@ -40,8 +40,8 @@ export const SPRITE_ASSETS = {
  */
 export const TILEMAP_ASSETS = {
   officeFloor: {
-    path: '/assets/tilemaps/office-floor.json',
-    description: 'Primary collaborative office floor tilemap',
+    path: '/assets/maps/office-floorplan.json',
+    description: 'Primary collaborative office floorplan (Tiled JSON v1.10+)',
   },
   meetingRoom: {
     path: '/assets/tilemaps/meeting-room.json',
