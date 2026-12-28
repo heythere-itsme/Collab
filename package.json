@@ -10,6 +10,9 @@
   "scripts": {
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "test:e2e": "pnpm --filter @collab/web test:e2e",
     "dev": "turbo run dev"
   },
   "devDependencies": {
