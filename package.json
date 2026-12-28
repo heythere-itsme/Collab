@@ -13,9 +13,12 @@
     "lint": "turbo run lint",
     "test": "turbo run test",
     "test:e2e": "pnpm --filter @collab/web test:e2e",
+    "stress:bots": "node scripts/load-test-bots.ts",
     "dev": "turbo run dev"
   },
   "devDependencies": {
+    "@livekit/rtc-node": "^1.2.4",
+    "socket.io-client": "^4.8.0",
     "turbo": "^2.5.0",
     "typescript": "^5.8.0"
   }
