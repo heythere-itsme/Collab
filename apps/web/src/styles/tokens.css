@@ -1,27 +1,56 @@
 /**
- * @fileoverview Tailwind CSS v4 `@theme` binding and CSS custom property
- * defaults synchronized with `colors.config.ts` via `themeBridge.ts`.
+ * @fileoverview Tailwind CSS v4 `@theme` binding, pixel-crisp canvas rules,
+ * retro-modern chunky-slate utility classes, and reduced-motion safeguards.
+ * All palette defaults mirror `colors.config.ts` and are kept live by `themeBridge.ts`.
  * @see Step 1.1 — Monorepo scaffold, typed configs, and shared schemas
- * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
- * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
+ * @see D2.1 — Crisp pixel art pipeline & color discipline
+ * @see D2.5 — Cohesive retro-modern chunky-slate & Discord-style UI styling
  */
 
 @import "tailwindcss";
 
 @theme {
-  --color-canvas-bg: #0f172a;
+  --color-canvas-bg: #1b202b;
   --color-avatar-local: #38bdf8;
   --color-avatar-remote: #a78bfa;
-  --color-wall-fill: #334155;
-  --color-zone-highlight: #22c55e;
+  --color-wall-fill: #5e687d;
+  --color-zone-highlight: #23a55a;
+
+  --color-ui-panel: #1e1f22;
+  --color-ui-surface: #2b2d31;
+  --color-ui-surface-alt: #35373c;
+  --color-ui-border: #40444e;
+  --color-ui-border-light: #5a6170;
+  --color-ui-text: #f2f4f8;
+  --color-ui-text-muted: #b5bac1;
+  --color-ui-danger: #da373c;
+  --color-ui-danger-soft: #fca5a5;
+  --color-ui-amber: #f59e0b;
+  --color-ui-amber-bg: #3b2f16;
+  --color-ui-control-idle: #383a40;
+
+  --font-pixel: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', 'Consolas', 'Courier New', monospace;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
 :root {
-  --color-canvas-bg: #0f172a;
+  --color-canvas-bg: #1b202b;
   --color-avatar-local: #38bdf8;
   --color-avatar-remote: #a78bfa;
-  --color-wall-fill: #334155;
-  --color-zone-highlight: #22c55e;
+  --color-wall-fill: #5e687d;
+  --color-zone-highlight: #23a55a;
+  --color-ui-panel: #1e1f22;
+  --color-ui-surface: #2b2d31;
+  --color-ui-surface-alt: #35373c;
+  --color-ui-border: #40444e;
+  --color-ui-border-light: #5a6170;
+  --color-ui-text: #f2f4f8;
+  --color-ui-text-muted: #b5bac1;
+  --color-ui-danger: #da373c;
+  --color-ui-danger-soft: #fca5a5;
+  --color-ui-amber: #f59e0b;
+  --color-ui-amber-bg: #3b2f16;
+  --color-ui-control-idle: #383a40;
 }
 
 @layer base {
@@ -37,7 +66,82 @@
     width: 100%;
     height: 100%;
     background-color: var(--color-canvas-bg);
-    color: #f8fafc;
-    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    color: var(--color-ui-text);
+    font-family: var(--font-sans);
   }
+
+  /* WHY (D2.1): Prevent unintended bilinear blur on the PixiJS canvas and
+     keep crisp pixel edges across 1x/1.5x/2x/3x zoom steps and HiDPI screens. */
+  canvas {
+    image-rendering: -moz-crisp-edges;
+    image-rendering: crisp-edges;
+    image-rendering: pixelated;
+  }
+}
+
+/* Crisp pixel-accent typography reserved strictly for badges, signage, and counters. */
+.font-pixel {
+  font-family: var(--font-pixel);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+/* Retro-modern chunky-slate panel bevel with tactile 2px border & top highlight. */
+.pixel-panel {
+  border: 2px solid var(--color-ui-border);
+  background-color: color-mix(in srgb, var(--color-ui-surface) 94%, transparent);
+  box-shadow:
+    inset 0 2px 0 0 color-mix(in srgb, var(--color-ui-border-light) 35%, transparent),
+    0 4px 0 0 color-mix(in srgb, var(--color-ui-panel) 85%, transparent),
+    0 12px 28px rgba(0, 0, 0, 0.42);
+}
+
+/* Tactile chunky-slate button with crisp pressed-down physical feedback. */
+.pixel-btn {
+  border: 2px solid var(--color-ui-border);
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, var(--color-ui-text) 16%, transparent),
+    0 2px 0 0 color-mix(in srgb, var(--color-ui-panel) 90%, transparent);
+  transition: transform 80ms ease, filter 120ms ease, background-color 120ms ease;
+}
+
+.pixel-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.pixel-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, var(--color-ui-panel) 40%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pixel-btn {
+    transition: none;
+  }
+  .pixel-btn:active:not(:disabled) {
+    transform: none;
+  }
+  .speaker-pulse {
+    animation: none !important;
+  }
+}
+
+@keyframes speaker-ring-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px var(--color-zone-highlight), 0 0 10px color-mix(in srgb, var(--color-zone-highlight) 55%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 3px var(--color-zone-highlight), 0 0 18px color-mix(in srgb, var(--color-zone-highlight) 80%, transparent);
+  }
+}
+
+.speaker-pulse {
+  animation: speaker-ring-pulse 1.3s ease-in-out infinite;
+}
+
+.pixelated {
+  image-rendering: -moz-crisp-edges;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
 }

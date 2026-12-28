@@ -1,21 +1,24 @@
 /**
- * @fileoverview React 19 viewport component hosting the PixiJS v8 stage with
- * StrictMode-safe async init, deep-link spawn validation, dynamic locked door
- * colliders (F1.2), sittable seat sync (F1.1), and MiniMap teleport bridge.
+ * @fileoverview React 19 viewport hosting the semi-3D pixel-office PixiJS v8
+ * stage with `image-rendering: pixelated`, snapped zoom sync, live blocky
+ * avatar appearance sync, vault frosted-veil/LED updates, seat sync, and
+ * StrictMode-safe async init.
  * @module @collab/web/ui/CanvasViewport
  * @see Step 1.2–3.1 — Stage viewport, spatial audio, and theme bridge
  * @see F1.1–F1.4 — 80x56 campus, seats, private door locks, deep-link spawns
+ * @see D2.1–D2.3 — Crisp pixel canvas, 2.5D Y-sorting, blocky avatar sync
  */
 
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { COLORS } from '../config/colors.config';
 import { PHYSICS_CONFIG } from '../config/physics.config';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
+import type { VaultVisualState } from '../engine/canvas/PixelOfficeRenderer';
 import { StageManager } from '../engine/canvas/StageManager';
 import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
 import { socketClient } from '../network/SocketClient';
-import { AVATAR_PRESETS, useRoomStore } from '../store/useRoomStore';
+import { useRoomStore } from '../store/useRoomStore';
 
 interface AvatarReadout {
   readonly x: number;
@@ -36,14 +39,16 @@ export function CanvasViewport(): ReactElement {
 
   const remotePeers = useRoomStore((s) => s.remotePeers);
   const showAudioRadius = useRoomStore((s) => s.showAudioRadius);
-  const selectedAvatarPresetId = useRoomStore((s) => s.selectedAvatarPresetId);
+  const avatarAppearance = useRoomStore((s) => s.avatarAppearance);
+  const cameraZoom = useRoomStore((s) => s.cameraZoom);
+  const waveNonce = useRoomStore((s) => s.waveNonce);
   const privateRooms = useRoomStore((s) => s.privateRooms);
   const floorplan = useRoomStore((s) => s.floorplan);
   const identity = useRoomStore((s) => s.identity);
-
-  const avatarPresetsHex =
-    AVATAR_PRESETS.find((preset) => preset.id === selectedAvatarPresetId)?.colorHex ??
-    COLORS.avatarLocal.hex;
+  const displayName = useRoomStore((s) => s.displayName);
+  const isMuted = useRoomStore((s) => s.isMuted);
+  const activeVideoZoneId = useRoomStore((s) => s.activeVideoZoneId);
+  const localZoneName = useRoomStore((s) => s.localZoneName);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -114,61 +119,79 @@ export function CanvasViewport(): ReactElement {
   }, [showAudioRadius]);
 
   useEffect(() => {
-    stageRef.current?.setLocalAvatarTint(avatarPresetsHex);
-  }, [avatarPresetsHex]);
+    stageRef.current?.setLocalAppearance(avatarAppearance);
+  }, [avatarAppearance]);
 
-  // F1.2: Synchronize dynamic locked private-room `doorCollider`s with CollisionSystem.
+  useEffect(() => {
+    stageRef.current?.setCameraZoom(cameraZoom);
+  }, [cameraZoom]);
+
+  useEffect(() => {
+    if (waveNonce > 0) {
+      stageRef.current?.triggerLocalWave();
+    }
+  }, [waveNonce]);
+
+  useEffect(() => {
+    stageRef.current?.setVideoCallActive(Boolean(activeVideoZoneId));
+  }, [activeVideoZoneId]);
+
+  useEffect(() => {
+    const isOwner = Boolean(localZoneName && privateRooms[localZoneName]?.ownerId === identity);
+    stageRef.current?.setLocalMeta(displayName || 'You', isOwner, isMuted, Boolean(activeVideoZoneId));
+  }, [activeVideoZoneId, displayName, identity, isMuted, localZoneName, privateRooms]);
+
+  // F1.2 + D2.4: Sync dynamic locked `doorCollider`s and frosted privacy veils/LEDs.
   useEffect(() => {
     if (!floorplan || !stageRef.current) return;
     const locked = new Set<string>();
+    const vaultStates = new Map<string, VaultVisualState>();
+
     for (const zone of floorplan.privateZones) {
-      if (zone.kind !== 'private_invite' || !zone.doorCollider) continue;
+      if (zone.kind !== 'private_invite') continue;
       const acl = privateRooms[zone.zoneId];
-      if (!acl?.isLocked) continue;
-      const allowed = acl.ownerId === identity || acl.invitedUserIds.includes(identity);
-      if (!allowed) {
+      const isLocked = Boolean(acl?.isLocked);
+      const allowed = !isLocked || acl?.ownerId === identity || Boolean(acl?.invitedUserIds.includes(identity));
+
+      vaultStates.set(zone.zoneId, {
+        isLocked,
+        isAuthorized: allowed,
+        hasPendingKnocks: (acl?.pendingKnocks.length ?? 0) > 0,
+        occupantCount: acl?.occupantCount ?? 0,
+      });
+
+      if (zone.doorCollider && isLocked && !allowed) {
         locked.add(zone.doorCollider.name);
       }
     }
+
     stageRef.current.setLockedDoorNames(locked);
+    stageRef.current.setVaultVisualStates(vaultStates);
   }, [floorplan, identity, privateRooms]);
 
   return (
     <div
-      style={{
-        position: 'relative',
-        width: '100%',
-        height: '100%',
-        overflow: 'hidden',
-        backgroundColor: COLORS.canvasBg.cssRef,
-      }}
+      className="relative h-full w-full overflow-hidden"
+      style={{ backgroundColor: COLORS.canvasBg.cssRef }}
     >
       <div
         ref={containerRef}
         data-testid="canvas-viewport"
-        style={{ width: '100%', height: '100%' }}
+        className="pixelated h-full w-full"
       />
       <aside
         aria-live="polite"
-        style={{
-          position: 'absolute',
-          top: '0.75rem',
-          left: '0.75rem',
-          padding: '0.45rem 0.7rem',
-          borderRadius: '0.6rem',
-          backgroundColor: 'rgba(15, 23, 42, 0.85)',
-          border: `1px solid ${COLORS.wallFill.hex}`,
-          color: COLORS.avatarLocal.hex,
-          fontSize: '0.75rem',
-          pointerEvents: 'none',
-          userSelect: 'none',
-        }}
+        className="pixel-panel font-pixel pointer-events-none fixed top-3 left-3 z-10 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[10px] text-ui-text select-none"
       >
-        Pos: ({position.x}, {position.y}) &middot;{' '}
-        <span style={{ color: zoneLabel ? COLORS.zoneHighlight.hex : COLORS.avatarLocal.hex }}>
-          {zoneLabel ?? 'Open Campus'}
-        </span>{' '}
-        &middot; WASD &middot; E Sit &middot; {PHYSICS_CONFIG.movementSpeed} px/s
+        <span className="text-avatar-local">
+          {position.x},{position.y}
+        </span>
+        <span className="text-ui-border-light">|</span>
+        <span className={zoneLabel ? 'text-zone-highlight' : 'text-ui-text-muted'}>
+          {zoneLabel ?? 'OPEN CAMPUS'}
+        </span>
+        <span className="text-ui-border-light">|</span>
+        <span className="text-ui-text-muted">WASD · E SIT · {PHYSICS_CONFIG.movementSpeed}</span>
       </aside>
     </div>
   );

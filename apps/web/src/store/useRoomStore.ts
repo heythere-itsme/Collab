@@ -17,6 +17,10 @@ import type {
 import type { LocalVideoTrack, RemoteVideoTrack } from 'livekit-client';
 import { create } from 'zustand';
 import { COLORS } from '../config/colors.config';
+import {
+  DEFAULT_LOCAL_APPEARANCE,
+  type AvatarAppearance,
+} from '../engine/canvas/BlockyAvatarFactory';
 import type { ParsedFloorplan } from '../engine/physics/TiledMapParser';
 
 /** Selectable avatar appearance presets for the pre-join lobby. */
@@ -102,6 +106,9 @@ export interface RoomStoreState {
   selectedSpeakerId: string;
   selectedCameraId: string;
   selectedAvatarPresetId: string;
+  avatarAppearance: AvatarAppearance;
+  cameraZoom: 1 | 1.5 | 2 | 3;
+  waveNonce: number;
   showAudioRadius: boolean;
   showTelemetry: boolean;
   floorplan: ParsedFloorplan | null;
@@ -156,6 +163,9 @@ export interface RoomStoreState {
   setSelectedSpeakerId: (deviceId: string) => void;
   setSelectedCameraId: (deviceId: string) => void;
   setSelectedAvatarPresetId: (presetId: string) => void;
+  setAvatarAppearance: (patch: Partial<AvatarAppearance>) => void;
+  setCameraZoom: (zoom: 1 | 1.5 | 2 | 3) => void;
+  triggerWave: () => void;
   toggleAudioRadius: () => void;
   toggleTelemetry: () => void;
   setFloorplan: (floorplan: ParsedFloorplan | null) => void;
@@ -229,6 +239,9 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   selectedSpeakerId: '',
   selectedCameraId: '',
   selectedAvatarPresetId: AVATAR_PRESETS[0]?.id ?? 'sky',
+  avatarAppearance: { ...DEFAULT_LOCAL_APPEARANCE },
+  cameraZoom: 1,
+  waveNonce: 0,
   showAudioRadius: false,
   showTelemetry: false,
   floorplan: null,
@@ -283,7 +296,22 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   setSelectedMicId: (selectedMicId) => set({ selectedMicId }),
   setSelectedSpeakerId: (selectedSpeakerId) => set({ selectedSpeakerId }),
   setSelectedCameraId: (selectedCameraId) => set({ selectedCameraId }),
-  setSelectedAvatarPresetId: (selectedAvatarPresetId) => set({ selectedAvatarPresetId }),
+  setSelectedAvatarPresetId: (selectedAvatarPresetId) =>
+    set((state) => {
+      const preset = AVATAR_PRESETS.find((p) => p.id === selectedAvatarPresetId);
+      return {
+        selectedAvatarPresetId,
+        avatarAppearance: preset
+          ? { ...state.avatarAppearance, shirtColor: preset.colorHex }
+          : state.avatarAppearance,
+      };
+    }),
+  setAvatarAppearance: (patch) =>
+    set((state) => ({
+      avatarAppearance: { ...state.avatarAppearance, ...patch },
+    })),
+  setCameraZoom: (cameraZoom) => set({ cameraZoom }),
+  triggerWave: () => set((state) => ({ waveNonce: state.waveNonce + 1 })),
   toggleAudioRadius: () => set((state) => ({ showAudioRadius: !state.showAudioRadius })),
   toggleTelemetry: () => set((state) => ({ showTelemetry: !state.showTelemetry })),
   setFloorplan: (floorplan) => set({ floorplan }),

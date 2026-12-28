@@ -1,9 +1,11 @@
 /**
  * @fileoverview Single-source-of-truth theme bridge binding Tailwind v4 `@theme`
  * CSS custom properties directly to `colors.config.ts` so updating one hex
- * token simultaneously updates the React glassmorphic HUD and PixiJS canvas.
+ * token simultaneously updates the React overlays and PixiJS v8 2.5D world.
  * @module @collab/web/config/themeBridge
  * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
+ * @see D2.1 — Crisp pixel art pipeline & color discipline
+ * @see D2.5 — Cohesive chunky-slate & Discord-style UI styling
  */
 
 import { COLORS, type ColorTokenKey, type HexColor } from './colors.config';
@@ -26,12 +28,10 @@ export function buildThemeCssVariables(
 /**
  * Applies all `COLORS` tokens onto `:root` (`document.documentElement.style`).
  *
- * CSS/Pixi theme bridge:
- * Tailwind CSS v4 `@theme` tokens in `tokens.css` declare utility names such as
- * `bg-canvas-bg`, `text-avatar-local`, and `border-wall-fill` pointing at
- * `var(--color-*)`. Calling `applyThemeBridge()` before mounting React writes
- * every value from `colors.config.ts` directly onto `:root`, ensuring one edit
- * in `colors.config.ts` updates both DOM CSS utilities and PixiJS WebGL renders.
+ * WHY: Tailwind CSS v4 `@theme` tokens in `tokens.css` map utility classes to
+ * `var(--color-*)`. Writing every token from `colors.config.ts` onto `:root`
+ * before mounting React ensures a single palette edit updates both DOM CSS
+ * utilities and PixiJS WebGL renders simultaneously.
  */
 export function applyThemeBridge(
   target: HTMLElement | null = typeof document !== 'undefined' ? document.documentElement : null,
@@ -64,12 +64,44 @@ export function resolveThemeColor(key: ColorTokenKey): HexColor {
 }
 
 /**
+ * Converts a `#RRGGBB` hex token into a packed 24-bit integer for PixiJS / Canvas ops.
+ */
+export function hexToNumber(hex: string): number {
+  const normalized = hex.replace('#', '');
+  const parsed = Number.parseInt(normalized, 16);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Reads a resolved `COLORS` token directly as a packed 24-bit integer.
+ */
+export function resolveThemeHexNumber(key: ColorTokenKey): number {
+  return hexToNumber(resolveThemeColor(key));
+}
+
+/**
+ * Darkens or lightens a `#RRGGBB` hex color by `delta` (`-1..1`) for crisp
+ * pixel bevel highlights and shade bands derived strictly from base tokens.
+ */
+export function shadeHex(hex: string, delta: number): HexColor {
+  const clean = hex.replace('#', '');
+  const num = Number.parseInt(clean, 16);
+  if (!Number.isFinite(num)) {
+    return '#000000';
+  }
+  const r = (num >> 16) & 0xff;
+  const g = (num >> 8) & 0xff;
+  const b = num & 0xff;
+  const adj = (ch: number): number => {
+    const next = delta >= 0 ? ch + (255 - ch) * delta : ch * (1 + delta);
+    return Math.min(255, Math.max(0, Math.round(next)));
+  };
+  const out = ((adj(r) << 16) | (adj(g) << 8) | adj(b)).toString(16).padStart(6, '0');
+  return `#${out.toUpperCase()}`;
+}
+
+/**
  * Feature-detects browser support for `HTMLMediaElement.prototype.setSinkId`.
- *
- * Speaker output selection is unsupported in some browsers (such as older Safari
- * and certain Firefox configurations). Calling `setSinkId` without checking
- * throws `TypeError`, so the lobby disables/hides the speaker dropdown when
- * this returns `false`.
  */
 export function supportsSetSinkId(
   proto: object | undefined = typeof HTMLMediaElement !== 'undefined'

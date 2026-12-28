@@ -117,19 +117,19 @@ export function ScreenSharePiP(): ReactElement | null {
     <section
       aria-label="Screen share viewer"
       data-ui-overlay="true"
-      className="fixed right-3 bottom-3 z-20 w-80 overflow-hidden rounded-lg border border-slate-700 bg-slate-900/95 text-slate-100 shadow-2xl backdrop-blur"
+      className="pixel-panel fixed right-3 bottom-3 z-20 w-80 overflow-hidden rounded-xl text-ui-text"
     >
-      <header className="flex items-center justify-between border-b border-slate-700/80 px-3 py-2 text-xs">
+      <header className="flex items-center justify-between border-b-2 border-ui-border bg-ui-panel px-3 py-2 text-xs">
         <div className="flex items-center gap-2 truncate">
-          <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
-          <span className="truncate font-semibold">{activeShare.displayName}</span>
-          <span className="text-slate-400">sharing</span>
+          <span className="inline-block h-2 w-2 rounded-full bg-zone-highlight" />
+          <span className="truncate font-bold">{activeShare.displayName}</span>
+          <span className="text-ui-text-muted">sharing</span>
         </div>
         <button
           type="button"
           onClick={() => setCollapsed((prev) => !prev)}
           aria-expanded={!collapsed}
-          className="rounded border border-slate-700 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none"
+          className="pixel-btn rounded-md bg-ui-surface-alt px-2 py-0.5 text-[11px] font-semibold text-ui-text focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none"
         >
           {collapsed ? 'Expand' : 'Collapse'}
         </button>

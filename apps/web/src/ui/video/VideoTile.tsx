@@ -89,10 +89,10 @@ export function VideoTile({
           setShowVolume((prev) => !prev);
         }
       }}
-      className={`group relative aspect-video w-full overflow-hidden rounded-xl border bg-slate-950 transition ${
+      className={`group relative aspect-video w-full overflow-hidden rounded-xl border-2 bg-ui-surface transition ${
         item.isSpeaking
-          ? 'border-zone-highlight ring-2 ring-zone-highlight/70'
-          : 'border-wall-fill/80'
+          ? 'speaker-pulse border-zone-highlight'
+          : 'border-ui-border'
       }`}
     >
       {item.track ? (
@@ -104,12 +104,12 @@ export function VideoTile({
           className={`h-full w-full ${item.isScreenShare ? 'object-contain' : 'object-cover'}`}
         />
       ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-slate-900 to-slate-950">
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-avatar-local/20 text-lg font-bold text-avatar-local ring-2 ring-avatar-local/40">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-ui-surface">
+          <div className="font-pixel flex h-16 w-16 items-center justify-center rounded-xl border-2 border-avatar-local/50 bg-avatar-local/15 text-lg font-bold text-avatar-local">
             {initials || '?'}
           </div>
           {item.cameraDenied && (
-            <span className="text-[10px] text-amber-300">Camera denied — voice only</span>
+            <span className="text-[10px] text-ui-amber">Camera denied — voice only</span>
           )}
         </div>
       )}
@@ -139,8 +139,8 @@ export function VideoTile({
         {item.isPinned ? 'Unpin' : 'Pin'}
       </button>
 
-      {/* Bottom-left identity pill */}
-      <div className="pointer-events-none absolute bottom-2 left-2 flex max-w-[75%] items-center gap-1.5 rounded-md bg-canvas-bg/80 px-2 py-1 text-[11px] font-medium text-slate-100 backdrop-blur-sm">
+      {/* Bottom-left frosted identity pill */}
+      <div className="pointer-events-none absolute bottom-2 left-2 flex max-w-[75%] items-center gap-1.5 rounded-md border border-ui-border bg-ui-panel/85 px-2 py-1 text-[11px] font-semibold text-ui-text backdrop-blur-xs">
         <span className="truncate">
           {item.displayName}
           {item.isLocal ? ' (You)' : ''}

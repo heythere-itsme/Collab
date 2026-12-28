@@ -25,7 +25,19 @@ import { socketClient } from '../network/SocketClient';
 import { useRoomStore } from '../store/useRoomStore';
 
 const FOCUS_RING =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:ring-offset-1 focus-visible:ring-offset-canvas-bg';
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:ring-offset-1 focus-visible:ring-offset-ui-panel';
+
+const TAG_COLORS: readonly string[] = [
+  'bg-avatar-local/20 text-avatar-local border-avatar-local/40',
+  'bg-zone-highlight/20 text-zone-highlight border-zone-highlight/40',
+  'bg-avatar-remote/20 text-avatar-remote border-avatar-remote/40',
+  'bg-ui-amber-bg text-ui-amber border-ui-amber/40',
+];
+
+function tagChipClass(tag: string): string {
+  const hash = tag.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  return TAG_COLORS[hash % TAG_COLORS.length] ?? TAG_COLORS[0]!;
+}
 
 const CHANNELS: readonly { readonly id: ChatChannel; readonly label: string }[] = [
   { id: 'global', label: 'Global' },
@@ -320,16 +332,16 @@ export function ChatHub(): ReactElement {
         aria-controls="chat-hub-drawer"
         aria-label={`Open chat hub (${totalUnread} unread, ${totalMentions} mentions)`}
         data-ui-overlay="true"
-        className={`fixed bottom-3 left-3 z-20 flex items-center gap-2 rounded-lg border border-wall-fill bg-canvas-bg/90 px-3 py-2 text-xs font-medium text-slate-100 shadow-lg hover:bg-wall-fill/60 ${FOCUS_RING}`}
+        className={`pixel-panel pixel-btn fixed bottom-3 left-3 z-20 flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold text-ui-text ${FOCUS_RING}`}
       >
-        <span>Chat</span>
+        <span className="font-pixel">Chat</span>
         {totalMentions > 0 && (
-          <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-canvas-bg">
+          <span className="font-pixel rounded-sm bg-ui-amber px-1.5 py-0.5 text-[10px] font-bold text-ui-panel">
             @{totalMentions}
           </span>
         )}
         {totalUnread > 0 && (
-          <span className="rounded-full bg-avatar-local/20 px-1.5 py-0.5 text-[10px] font-semibold text-avatar-local">
+          <span className="font-pixel rounded-sm bg-avatar-local/20 px-1.5 py-0.5 text-[10px] font-bold text-avatar-local">
             {totalUnread}
           </span>
         )}
@@ -345,11 +357,11 @@ export function ChatHub(): ReactElement {
       aria-label="Chat hub"
       data-ui-overlay="true"
       onKeyDown={handleKeyDown}
-      className="fixed bottom-3 left-3 z-20 flex h-[28rem] w-96 flex-col overflow-hidden rounded-xl border border-wall-fill bg-canvas-bg/95 text-slate-100 shadow-2xl backdrop-blur-xl"
+      className="pixel-panel fixed bottom-3 left-3 z-20 flex h-[28rem] w-96 flex-col overflow-hidden rounded-xl text-ui-text"
     >
-      <header className="flex items-center justify-between border-b border-wall-fill/80 px-3 py-2 text-xs">
+      <header className="flex items-center justify-between border-b-2 border-ui-border bg-ui-panel px-3 py-2 text-xs">
         <div className="min-w-0">
-          <p className="font-semibold text-slate-100">Chat Hub</p>
+          <p className="font-pixel text-[11px] font-bold text-ui-text">Chat Hub</p>
           <p className="truncate text-[10px] text-zone-highlight">
             {channel === 'private_room'
               ? localZoneLabel ?? 'Enter a private room'
@@ -391,7 +403,11 @@ export function ChatHub(): ReactElement {
         </div>
       </header>
 
-      <nav role="tablist" aria-label="Chat channels" className="flex border-b border-wall-fill/70 bg-slate-950/50 text-[11px]">
+      <nav
+        role="tablist"
+        aria-label="Chat channels"
+        className="flex gap-1 border-b-2 border-ui-border bg-ui-panel px-2 py-1.5 text-[11px]"
+      >
         {CHANNELS.map((tab) => {
           const active = tab.id === channel;
           const unread = unreadCounts[tab.id];
@@ -406,10 +422,10 @@ export function ChatHub(): ReactElement {
                 setChannel(tab.id);
                 socketClient.fetchChatHistory(tab.id);
               }}
-              className={`flex-1 px-1.5 py-1.5 font-medium transition ${FOCUS_RING} ${
+              className={`flex-1 rounded-md border px-1.5 py-1 font-semibold transition ${FOCUS_RING} ${
                 active
-                  ? 'border-b-2 border-avatar-local text-avatar-local'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'border-avatar-local bg-avatar-local/20 text-avatar-local'
+                  : 'border-transparent bg-ui-surface text-ui-text-muted hover:text-ui-text'
               }`}
             >
               {tab.label}
@@ -512,12 +528,12 @@ export function ChatHub(): ReactElement {
             return (
               <div
                 key={msg.id}
-                className={`rounded-md px-2.5 py-1.5 ${
+                className={`rounded-lg border px-2.5 py-1.5 ${
                   mentionedMe
-                    ? 'border border-amber-400/60 bg-amber-500/10'
+                    ? 'border-ui-amber bg-ui-amber-bg'
                     : isSelf
-                      ? 'ml-6 bg-avatar-local/20 text-sky-50'
-                      : 'mr-6 bg-slate-800 text-slate-100'
+                      ? 'ml-6 border-avatar-local/40 bg-avatar-local/15 text-ui-text'
+                      : 'mr-6 border-ui-border bg-ui-surface-alt text-ui-text'
                 }`}
               >
                 <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px]">
@@ -567,7 +583,7 @@ export function ChatHub(): ReactElement {
                         key={tag}
                         type="button"
                         onClick={() => toggleFilterTag(tag)}
-                        className="rounded bg-zone-highlight/10 px-1 text-[9px] text-zone-highlight"
+                        className={`rounded border px-1.5 py-0.25 text-[9px] font-semibold ${tagChipClass(tag)}`}
                       >
                         #{tag}
                       </button>

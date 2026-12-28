@@ -158,18 +158,18 @@ export function VideoRoomOverlay(): ReactElement | null {
         role="region"
         aria-label={`Join ${localVideoZone.label}`}
         data-ui-overlay="true"
-        className="fixed bottom-16 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-avatar-local/70 bg-canvas-bg/95 px-4 py-2.5 text-xs text-slate-100 shadow-2xl backdrop-blur-xl"
+        className="pixel-panel fixed bottom-16 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-xl border-avatar-local px-4 py-2.5 text-xs text-ui-text"
       >
         <div>
-          <p className="font-semibold text-avatar-local">{localVideoZone.label}</p>
-          <p className="text-[10px] text-slate-400">
+          <p className="font-bold text-avatar-local">{localVideoZone.label}</p>
+          <p className="text-[10px] text-ui-text-muted">
             Audio switches to crisp centered call mode; camera stays off until you enable it.
           </p>
         </div>
         <button
           type="button"
           onClick={() => liveKitManager.joinVideoCall(localVideoZone.zoneId)}
-          className="rounded-xl bg-avatar-local px-3.5 py-1.5 font-bold text-canvas-bg hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
+          className="pixel-btn rounded-lg border-avatar-local bg-avatar-local px-3.5 py-1.5 font-bold text-ui-panel focus-visible:ring-2 focus-visible:ring-ui-text focus-visible:outline-none"
         >
           Join Video Call
         </button>
@@ -236,20 +236,20 @@ export function VideoRoomOverlay(): ReactElement | null {
       aria-modal="false"
       aria-label={`${activeZoneLabel} video call`}
       data-ui-overlay="true"
-      className="fixed inset-0 z-30 flex flex-col gap-3 bg-canvas-bg/95 p-4 text-slate-100 backdrop-blur-xl"
+      className="fixed inset-0 z-30 flex flex-col gap-3 bg-ui-panel p-4 text-ui-text"
     >
-      <header className="flex items-center justify-between border-b border-wall-fill/70 pb-2 text-xs">
+      <header className="flex items-center justify-between border-b-2 border-ui-border pb-2 text-xs">
         <div className="flex items-center gap-2">
           <span className="h-2.5 w-2.5 rounded-full bg-zone-highlight" />
           <h2 className="text-sm font-bold">{activeZoneLabel}</h2>
-          <span className="rounded bg-wall-fill/70 px-2 py-0.5 text-[10px]">
+          <span className="font-pixel rounded border border-ui-border bg-ui-surface px-2 py-0.5 text-[10px] text-ui-text-muted">
             Spatial Audio Bypassed · 20kHz
           </span>
         </div>
         <button
           type="button"
           onClick={() => setMinimized(true)}
-          className="rounded-lg border border-wall-fill px-3 py-1 text-slate-200 hover:bg-wall-fill/50 focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none"
+          className="pixel-btn rounded-lg bg-ui-surface-alt px-3 py-1 font-medium text-ui-text focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none"
         >
           Minimize to Map
         </button>

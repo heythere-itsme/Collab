@@ -1,15 +1,16 @@
 /**
- * @fileoverview Glassmorphic interactive SVG minimap rendering all 8 rooms on
- * the expanded 80x56 campus with labels, lock badges, occupancy counts,
- * audio-radius debug rings, and clickable teleport waypoints (disabled for
- * locked private vaults unless the user is owner or invited).
+ * @fileoverview Chunky-slate interactive SVG minimap rendering all 8 rooms on
+ * the expanded 80x56 campus with pixel labels, lock badges, occupancy counts,
+ * audio-radius rings, and clickable teleport waypoints (disabled when locked
+ * and unauthorized).
  * @module @collab/web/ui/MiniMap
  * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
- * @see F1.1 — Expanded multi-room map topology & zone metadata
- * @see F1.2 — Private-room lock state & outsider privacy
+ * @see F1.1–F1.2 — Multi-room topology & private-room lock privacy
+ * @see D2.5 — Retro-modern chunky-slate styling strictly via colors.config.ts
  */
 
 import type { ReactElement } from 'react';
+import { COLORS } from '../config/colors.config';
 import { PHYSICS_CONFIG } from '../config/physics.config';
 import { isPointInPolygon } from '../engine/physics/ZoneManager';
 import { useRoomStore } from '../store/useRoomStore';
@@ -53,13 +54,14 @@ export function MiniMap({ onTeleport }: MiniMapProps): ReactElement | null {
     <aside
       aria-label="Office minimap"
       data-ui-overlay="true"
-      className="fixed top-14 left-3 z-10 overflow-hidden rounded-xl border border-wall-fill/80 bg-canvas-bg/85 p-1.5 shadow-xl backdrop-blur-md"
+      className="pixel-panel fixed top-14 left-3 z-10 overflow-hidden rounded-xl p-1.5"
     >
       <svg
         width={MAP_WIDTH_PX}
         height={mapHeightPx}
         viewBox={`0 0 ${floorplan.widthPx} ${floorplan.heightPx}`}
-        className="block rounded-lg bg-canvas-bg/95"
+        className="block rounded-lg"
+        style={{ backgroundColor: COLORS.uiPanel.cssRef }}
       >
         {floorplan.privateZones.map((zone) => {
           const pts = zone.polygon.map((pt) => `${pt.x},${pt.y}`).join(' ');
@@ -74,10 +76,10 @@ export function MiniMap({ onTeleport }: MiniMapProps): ReactElement | null {
           const occ = countOccupants(zone.zoneId, zone.polygon);
           const fillColor =
             zone.kind === 'private_invite'
-              ? 'var(--color-avatar-remote)'
+              ? COLORS.avatarRemote.cssRef
               : zone.kind === 'video_call'
-                ? 'var(--color-avatar-local)'
-                : 'var(--color-zone-highlight)';
+                ? COLORS.avatarLocal.cssRef
+                : COLORS.zoneHighlight.cssRef;
 
           return (
             <g
@@ -86,7 +88,7 @@ export function MiniMap({ onTeleport }: MiniMapProps): ReactElement | null {
               tabIndex={isAuthorized ? 0 : -1}
               aria-label={`${zone.label} (${occ} inside)${isLocked && !isAuthorized ? ' — Locked' : ''}`}
               aria-disabled={!isAuthorized}
-              className={isAuthorized ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}
+              className={isAuthorized ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'}
               onClick={() => {
                 if (isAuthorized && onTeleport) {
                   onTeleport(cx, cy);
@@ -96,27 +98,45 @@ export function MiniMap({ onTeleport }: MiniMapProps): ReactElement | null {
               <polygon
                 points={pts}
                 fill={fillColor}
-                fillOpacity={isLocked && !isAuthorized ? 0.25 : 0.14}
-                stroke={isLocked ? '#f87171' : fillColor}
-                strokeWidth={8}
+                fillOpacity={isLocked && !isAuthorized ? 0.28 : 0.16}
+                stroke={isLocked ? COLORS.uiDangerSoft.hex : fillColor}
+                strokeWidth={10}
               />
               <text
                 x={cx}
                 y={cy - 18}
                 textAnchor="middle"
-                fill="#f8fafc"
-                fontSize={52}
+                fill={COLORS.uiText.hex}
+                fontSize={62}
+                fontFamily="ui-monospace, Consolas, monospace"
                 fontWeight="700"
               >
-                {zone.label.split(' ').slice(0, 2).join(' ')}
+                {zone.zoneId === 'atrium-lobby'
+                  ? 'Atrium'
+                  : zone.zoneId === 'cubicle-west'
+                    ? 'Cubicles'
+                    : zone.zoneId === 'cafeteria-ne'
+                      ? 'Cafe'
+                      : zone.zoneId === 'lounge-sw'
+                        ? 'Lounge'
+                        : zone.zoneId === 'private-vault-a'
+                          ? 'Vault A'
+                          : zone.zoneId === 'private-vault-b'
+                            ? 'Vault B'
+                            : zone.zoneId === 'video-stage-se'
+                              ? 'Stage'
+                              : zone.zoneId === 'video-pod-se'
+                                ? 'Video Pod'
+                                : zone.label.split(' ')[0]}
               </text>
               <text
                 x={cx}
                 y={cy + 42}
                 textAnchor="middle"
-                fill={isLocked ? '#fca5a5' : '#cbd5e1'}
+                fill={isLocked ? COLORS.uiDangerSoft.hex : COLORS.uiTextMuted.hex}
                 fontSize={44}
-                fontWeight="600"
+                fontFamily="ui-monospace, Consolas, monospace"
+                fontWeight="700"
               >
                 {isLocked ? `Locked • ${occ}` : `${occ}/${zone.capacity}`}
               </text>
@@ -131,20 +151,21 @@ export function MiniMap({ onTeleport }: MiniMapProps): ReactElement | null {
             y={wall.y}
             width={wall.width}
             height={wall.height}
-            fill="var(--color-wall-fill)"
+            fill={COLORS.wallFill.cssRef}
+            pointerEvents="none"
           />
         ))}
 
         {showAudioRadius && (
-          <g>
+          <g pointerEvents="none">
             <circle
               cx={localPosition.x}
               cy={localPosition.y}
               r={PHYSICS_CONFIG.maxDistance}
-              fill="var(--color-avatar-local)"
+              fill={COLORS.avatarLocal.cssRef}
               fillOpacity={0.08}
-              stroke="var(--color-avatar-local)"
-              strokeWidth={8}
+              stroke={COLORS.avatarLocal.cssRef}
+              strokeWidth={10}
               strokeDasharray="32 20"
             />
             <circle
@@ -152,8 +173,8 @@ export function MiniMap({ onTeleport }: MiniMapProps): ReactElement | null {
               cy={localPosition.y}
               r={PHYSICS_CONFIG.refDistance}
               fill="none"
-              stroke="var(--color-zone-highlight)"
-              strokeWidth={8}
+              stroke={COLORS.zoneHighlight.cssRef}
+              strokeWidth={10}
             />
           </g>
         )}
@@ -164,17 +185,19 @@ export function MiniMap({ onTeleport }: MiniMapProps): ReactElement | null {
             cx={peer.x}
             cy={peer.y}
             r={34}
-            fill="var(--color-avatar-remote)"
+            fill={COLORS.avatarRemote.cssRef}
+            pointerEvents="none"
           />
         ))}
 
         <circle
           cx={localPosition.x}
           cy={localPosition.y}
-          r={38}
-          fill="var(--color-avatar-local)"
-          stroke="#ffffff"
+          r={40}
+          fill={COLORS.avatarLocal.cssRef}
+          stroke={COLORS.uiText.hex}
           strokeWidth={10}
+          pointerEvents="none"
         />
       </svg>
     </aside>

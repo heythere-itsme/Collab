@@ -67,11 +67,11 @@ export function TelemetryHud(): ReactElement | null {
     <aside
       aria-label="Performance telemetry"
       data-ui-overlay="true"
-      className="fixed top-16 right-3 z-20 w-56 space-y-1.5 rounded-xl border border-wall-fill/80 bg-canvas-bg/85 p-3 font-mono text-[11px] text-slate-200 shadow-xl backdrop-blur-md"
+      className="pixel-panel font-pixel fixed top-16 right-3 z-20 w-56 space-y-1.5 rounded-xl p-3 text-[10px] text-ui-text"
     >
-      <div className="flex items-center justify-between border-b border-wall-fill/60 pb-1 text-[10px] font-sans font-semibold tracking-wider text-avatar-local uppercase">
+      <div className="flex items-center justify-between border-b-2 border-ui-border pb-1 font-bold tracking-wider text-avatar-local uppercase">
         <span>Telemetry</span>
-        <span className="text-slate-400">1Hz</span>
+        <span className="text-ui-text-muted">1Hz</span>
       </div>
 
       <dl className="grid grid-cols-2 gap-y-1">

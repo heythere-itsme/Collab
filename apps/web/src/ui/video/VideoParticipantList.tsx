@@ -21,16 +21,18 @@ export function VideoParticipantList({
   return (
     <aside
       aria-label="Video call participants"
-      className="flex h-full w-64 shrink-0 flex-col gap-2 overflow-y-auto rounded-xl border border-wall-fill/80 bg-canvas-bg/90 p-3 text-xs text-slate-100"
+      className="pixel-panel flex h-full w-64 shrink-0 flex-col gap-2 overflow-y-auto rounded-xl p-3 text-xs text-ui-text"
     >
-      <h3 className="border-b border-wall-fill/70 pb-1.5 text-[11px] font-bold tracking-wider text-avatar-local uppercase">
+      <h3 className="font-pixel border-b-2 border-ui-border pb-1.5 text-[10px] font-bold tracking-wider text-avatar-local uppercase">
         Participants ({items.length})
       </h3>
       {items.map((item) => (
         <div
           key={item.id}
-          className={`space-y-1.5 rounded-lg border p-2 ${
-            item.isSpeaking ? 'border-zone-highlight bg-zone-highlight/10' : 'border-wall-fill/60 bg-slate-900/60'
+          className={`space-y-1.5 rounded-lg border-2 p-2 ${
+            item.isSpeaking
+              ? 'border-zone-highlight bg-zone-highlight/10'
+              : 'border-ui-border bg-ui-panel'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
@@ -42,13 +44,13 @@ export function VideoParticipantList({
             <button
               type="button"
               onClick={() => onPinToggle(item.id)}
-              className="rounded bg-wall-fill/70 px-1.5 py-0.5 text-[10px] hover:bg-avatar-local hover:text-canvas-bg"
+              className="pixel-btn rounded bg-ui-surface-alt px-1.5 py-0.5 text-[10px] font-semibold hover:bg-avatar-local hover:text-ui-panel"
             >
               {item.isPinned ? 'Unpin' : 'Pin'}
             </button>
           </div>
           {!item.isLocal && (
-            <label className="flex items-center gap-2 text-[10px] text-slate-400">
+            <label className="flex items-center gap-2 text-[10px] text-ui-text-muted">
               <span>Vol</span>
               <input
                 type="range"
@@ -57,7 +59,7 @@ export function VideoParticipantList({
                 step={0.05}
                 value={item.volume}
                 onChange={(e) => onVolumeChange(item.peerId, Number(e.target.value))}
-                className="flex-1 accent-sky-400"
+                className="flex-1 accent-avatar-local"
               />
               <span>{Math.round(item.volume * 100)}%</span>
             </label>

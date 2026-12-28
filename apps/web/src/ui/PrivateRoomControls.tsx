@@ -81,13 +81,13 @@ export function PrivateRoomControls(): ReactElement | null {
         <div
           role="status"
           aria-live="polite"
-          className="flex items-center justify-between gap-2 rounded-xl border border-avatar-remote/70 bg-canvas-bg/95 px-3 py-2 text-xs text-slate-100 shadow-xl backdrop-blur-md"
+          className="pixel-panel flex items-center justify-between gap-2 rounded-xl border-avatar-remote px-3 py-2 text-xs text-ui-text"
         >
           <span>{privateRoomNotice}</span>
           <button
             type="button"
             onClick={() => setPrivateRoomNotice(null)}
-            className="text-[11px] text-slate-400 hover:text-white"
+            className="text-[11px] text-ui-text-muted hover:text-ui-text"
           >
             Dismiss
           </button>
@@ -97,11 +97,11 @@ export function PrivateRoomControls(): ReactElement | null {
       {activeZone && (
         <section
           aria-label={`${activeZone.label} access controls`}
-          className="space-y-2.5 rounded-xl border border-avatar-remote/60 bg-canvas-bg/90 p-3 text-xs text-slate-100 shadow-2xl backdrop-blur-md"
+          className="pixel-panel space-y-2.5 rounded-xl border-avatar-remote p-3 text-xs text-ui-text"
         >
           <header className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-avatar-remote">{activeZone.label}</span>
-            <span className="rounded bg-wall-fill/70 px-2 py-0.5 text-[10px] font-semibold">
+            <span className="font-bold text-avatar-remote">{activeZone.label}</span>
+            <span className="font-pixel rounded border border-ui-border bg-ui-panel px-2 py-0.5 text-[10px] font-bold">
               {isLocked ? `Locked • ${acl?.occupantCount ?? 0} inside` : 'Unlocked'}
             </span>
           </header>

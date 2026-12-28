@@ -1,8 +1,10 @@
 /**
- * @fileoverview Typed asset manifest declaring keys and public URLs for sprites,
- * tilemaps, and sound effects (SFX) used by the web client.
+ * @fileoverview Typed asset manifest declaring keys and public URLs for pixel
+ * character sprites, 2.5D office props, tilemaps, and sound effects (SFX).
  * @module @collab/web/config/assets
  * @see Step 1.1 — Monorepo scaffold, typed configs, and shared schemas
+ * @see D2.3 — Original blocky Roblox-inspired pixel character sprites
+ * @see D2.4 — Detailed room-by-room pixel office environments & props
  */
 
 /**
@@ -14,24 +16,56 @@ export interface AssetEntry {
 }
 
 /**
- * Typed sprite asset registry.
+ * Typed sprite asset registry (all textures enforce `scaleMode = 'nearest'`).
  */
 export const SPRITE_ASSETS = {
   avatarLocalIdle: {
     path: '/assets/sprites/avatar-local-idle.png',
-    description: 'Idle sprite sheet for the local participant avatar',
+    description: 'Blocky pixel idle sprite for the local participant avatar',
   },
   avatarRemoteIdle: {
     path: '/assets/sprites/avatar-remote-idle.png',
-    description: 'Idle sprite sheet for remote participant avatars',
+    description: 'Blocky pixel idle sprite for remote participant avatars',
   },
   avatarWalkCycle: {
     path: '/assets/sprites/avatar-walk-cycle.png',
-    description: 'Directional walk cycle sprite sheet for avatars',
+    description: '4-frame directional blocky walk cycle sprite sheet',
   },
   furnitureDesk: {
     path: '/assets/sprites/furniture-desk.png',
-    description: 'Collaborative desk prop sprite',
+    description: 'Extruded oblique oak desk prop sprite',
+  },
+  propPlant: {
+    path: '/assets/sprites/prop-plant.png',
+    description: 'Tall potted monstera/fern pixel prop',
+  },
+  propEspresso: {
+    path: '/assets/sprites/prop-espresso.png',
+    description: 'Retro cafe espresso machine pixel prop',
+  },
+  propVending: {
+    path: '/assets/sprites/prop-vending.png',
+    description: 'Glowing soda and snack vending machine pixel prop',
+  },
+  propWhiteboard: {
+    path: '/assets/sprites/prop-whiteboard.png',
+    description: 'Rolling whiteboard with pixel flowchart sketch',
+  },
+  propSofa: {
+    path: '/assets/sprites/prop-sofa.png',
+    description: 'Plush blocky L-sofa cushion prop',
+  },
+  propBookshelf: {
+    path: '/assets/sprites/prop-bookshelf.png',
+    description: 'Tall pixel bookshelf packed with multi-colored books',
+  },
+  propTripod: {
+    path: '/assets/sprites/prop-tripod.png',
+    description: 'Studio camera tripod and condenser mic stand prop',
+  },
+  propSwivelChair: {
+    path: '/assets/sprites/prop-chair.png',
+    description: 'Blocky rolling swivel office chair prop',
   },
 } as const satisfies Record<string, AssetEntry>;
 
@@ -41,7 +75,7 @@ export const SPRITE_ASSETS = {
 export const TILEMAP_ASSETS = {
   officeFloor: {
     path: '/assets/maps/office-floorplan.json',
-    description: 'Primary collaborative office floorplan (Tiled JSON v1.10+)',
+    description: 'Primary 80x56 collaborative office floorplan (Tiled JSON v1.10+)',
   },
   meetingRoom: {
     path: '/assets/tilemaps/meeting-room.json',
