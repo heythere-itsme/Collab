@@ -9,14 +9,16 @@
  * @see D2.5 — Cohesive chunky-slate HUD styling
  */
 
-import type { ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { ZOOM_STEPS } from '../engine/canvas/StageManager';
 import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
 import { socketClient } from '../network/SocketClient';
-import { useHasPermission, useIsRoomCreator } from '../store/usePermissions';
+import { getMemberTags, useHasPermission, useIsRoomCreator } from '../store/usePermissions';
 import { useRoomStore } from '../store/useRoomStore';
 import { ShareButton } from './ShareButton';
+
+const SELF_STATUS_PRESETS = ['Available', 'Design', 'Eng', 'Focus', 'AFK', 'Meeting'] as const;
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:ring-offset-1 focus-visible:ring-offset-ui-panel';
@@ -43,10 +45,21 @@ export function BasicHud(): ReactElement {
   const modQueueOpen = useRoomStore((s) => s.modQueueOpen);
   const openReportCount = useRoomStore((s) => s.reports.filter((r) => r.status === 'open').length);
   const megaphoneActive = useRoomStore((s) => s.megaphoneBanner?.userId === s.identity);
+  const accessSnapshot = useRoomStore((s) => s.accessSnapshot);
+  const identity = useRoomStore((s) => s.identity);
   const isCreator = useIsRoomCreator();
   const canViewMod = useHasPermission('view_reports_and_modlog');
   const canManagePosters = useHasPermission('manage_posters');
   const canMegaphone = useHasPermission('broadcast_megaphone');
+  const canBanOrMuteOrChat =
+    useHasPermission('ban_member') ||
+    useHasPermission('server_mute_member') ||
+    useHasPermission('moderate_chat');
+  const myTags = getMemberTags(accessSnapshot, identity);
+
+  const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [statusDraft, setStatusDraft] = useState('');
+  const [tagFeedback, setTagFeedback] = useState<string | null>(null);
 
   const handleToggleMute = (): void => {
     void liveKitManager.toggleMute();
@@ -99,6 +112,36 @@ export function BasicHud(): ReactElement {
         <span aria-live="polite" className="font-pixel px-1 text-[10px] text-avatar-remote">
           {peerCount} {peerCount === 1 ? 'peer' : 'peers'}
         </span>
+
+        {!isDemoMode && myTags.roleBadge && (
+          <span
+            aria-label={`Your role: ${myTags.roleBadge.name}`}
+            className="font-pixel rounded px-1.5 py-0.5 text-[9px] font-bold text-ui-panel"
+            style={{ backgroundColor: myTags.roleColorHex }}
+          >
+            {myTags.roleBadge.name}
+          </span>
+        )}
+        {!isDemoMode &&
+          myTags.customTags.map((tag) => (
+            <span
+              key={tag}
+              className="font-pixel rounded border border-avatar-remote/60 bg-avatar-remote/20 px-1.5 py-0.5 text-[9px] text-avatar-remote"
+            >
+              {tag}
+            </span>
+          ))}
+        {!isDemoMode && (
+          <button
+            type="button"
+            onClick={() => setTagPickerOpen((o) => !o)}
+            aria-label="Set my status tag"
+            aria-expanded={tagPickerOpen}
+            className="pixel-btn font-pixel rounded-lg bg-ui-control-idle px-2 py-1 text-[9px] text-ui-text-muted hover:text-ui-text"
+          >
+            {myTags.statusTag ? `#${myTags.statusTag}` : '+ Tag'}
+          </button>
+        )}
 
         <button
           type="button"
@@ -194,7 +237,7 @@ export function BasicHud(): ReactElement {
           </button>
         )}
 
-        {!isDemoMode && (isCreator || canViewMod) && (
+        {!isDemoMode && (isCreator || canViewMod || canBanOrMuteOrChat) && (
           <>
             <button
               type="button"
@@ -203,13 +246,15 @@ export function BasicHud(): ReactElement {
             >
               Roles
             </button>
-            <button
-              type="button"
-              onClick={() => setModQueueOpen(!modQueueOpen)}
-              className={`pixel-btn rounded-lg bg-ui-control-idle px-2 py-1 font-medium text-ui-amber ${FOCUS_RING}`}
-            >
-              Queue{openReportCount > 0 ? ` (${openReportCount})` : ''}
-            </button>
+            {(isCreator || canViewMod) && (
+              <button
+                type="button"
+                onClick={() => setModQueueOpen(!modQueueOpen)}
+                className={`pixel-btn rounded-lg bg-ui-control-idle px-2 py-1 font-medium text-ui-amber ${FOCUS_RING}`}
+              >
+                Queue{openReportCount > 0 ? ` (${openReportCount})` : ''}
+              </button>
+            )}
           </>
         )}
 
@@ -222,6 +267,86 @@ export function BasicHud(): ReactElement {
           Leave
         </button>
       </div>
+
+      {tagPickerOpen && !isDemoMode && (
+        <div
+          aria-label="Status tag picker"
+          className="pixel-panel w-64 space-y-2 rounded-xl p-2.5 text-[10px] text-ui-text"
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-pixel font-bold text-avatar-local">My Status Tag</span>
+            {myTags.statusTag && (
+              <button
+                type="button"
+                onClick={() => {
+                  void socketClient.setOwnStatusTag(null).then(() => {
+                    setTagFeedback(null);
+                    setTagPickerOpen(false);
+                  });
+                }}
+                className="text-ui-danger-soft hover:underline"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {SELF_STATUS_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => {
+                  void socketClient.setOwnStatusTag(preset).then((res) => {
+                    if (!res.ok) setTagFeedback(res.error ?? 'Rejected.');
+                    else {
+                      setTagFeedback(null);
+                      setTagPickerOpen(false);
+                    }
+                  });
+                }}
+                className={`rounded border px-1.5 py-0.5 ${
+                  myTags.statusTag === preset
+                    ? 'border-avatar-local bg-avatar-local/20 text-avatar-local'
+                    : 'border-ui-border bg-ui-panel text-ui-text-muted'
+                }`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void socketClient.setOwnStatusTag(statusDraft.trim() || null).then((res) => {
+                if (!res.ok) setTagFeedback(res.error ?? 'Rejected.');
+                else {
+                  setStatusDraft('');
+                  setTagFeedback(null);
+                  setTagPickerOpen(false);
+                }
+              });
+            }}
+            className="flex gap-1"
+          >
+            <input
+              type="text"
+              value={statusDraft}
+              onChange={(e) => setStatusDraft(e.target.value)}
+              placeholder="Custom status..."
+              aria-label="Custom status tag"
+              maxLength={20}
+              className="flex-1 rounded border border-ui-border bg-ui-panel px-2 py-1 text-ui-text"
+            />
+            <button
+              type="submit"
+              className="rounded bg-avatar-local px-2 py-1 font-bold text-ui-panel"
+            >
+              Set
+            </button>
+          </form>
+          {tagFeedback && <p className="text-ui-danger-soft">{tagFeedback}</p>}
+        </div>
+      )}
 
       {listenOnly && (
         <div

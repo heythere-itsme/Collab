@@ -7,7 +7,36 @@
  */
 
 import type { Permission, RoleDefinition, RoomAccessSnapshot } from '@collab/shared';
+import { COLORS, type ColorTokenKey, type HexColor } from '../config/colors.config';
 import { useRoomStore } from './useRoomStore';
+
+/** Resolves a `badgeColorToken` strictly against `COLORS` with safe fallback. */
+export function resolveBadgeColorHex(token: string | undefined): HexColor {
+  if (token && token in COLORS) {
+    return COLORS[token as ColorTokenKey].hex;
+  }
+  return COLORS.avatarRemote.hex;
+}
+
+/** Resolves display role badge, Creator-assigned custom tags, and self status tag. */
+export function getMemberTags(
+  snapshot: RoomAccessSnapshot | null,
+  userId: string,
+): {
+  readonly roleBadge: RoleDefinition | null;
+  readonly roleColorHex: HexColor;
+  readonly customTags: readonly string[];
+  readonly statusTag: string | null;
+} {
+  const roleBadge = getMemberHighestBadge(snapshot, userId);
+  const member = snapshot?.members[userId];
+  return {
+    roleBadge,
+    roleColorHex: resolveBadgeColorHex(roleBadge?.badgeColorToken),
+    customTags: member?.customTags ?? [],
+    statusTag: member?.statusTag ?? null,
+  };
+}
 
 export function hasRoomPermission(
   snapshot: RoomAccessSnapshot | null,

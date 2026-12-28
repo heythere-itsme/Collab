@@ -523,6 +523,17 @@ export class SocketClient {
     return this.emitAck('roles:override', { targetUserId, permission, mode });
   }
 
+  setMemberTags(
+    targetUserId: string,
+    tags: readonly string[],
+  ): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('roles:set_tags', { targetUserId, tags: [...tags] });
+  }
+
+  setOwnStatusTag(tag: string | null): Promise<{ ok: boolean; error?: string }> {
+    return this.emitAck('profile:set_status_tag', { tag });
+  }
+
   transferRoomCreator(newCreatorId: string): Promise<{ ok: boolean; error?: string }> {
     return this.emitAck('roles:transfer', { newCreatorId });
   }

@@ -52,12 +52,41 @@ test.describe('Milestone v1.4 RBAC, billboards, moderation & reports E2E', () =>
     await expect(member.getByRole('button', { name: 'Roles' })).toBeHidden();
     await expect(member.getByRole('button', { name: /Queue/i })).toBeHidden();
 
-    // Creator opens Roles Manager and creates a custom role
+    // Creator sees own Creator badge in HUD and opens Roles Manager
+    await expect(creator.getByLabel('Your role: Creator')).toBeVisible();
     await creator.getByRole('button', { name: 'Roles' }).click();
     await creator.getByLabel('New role name').fill('Floor Lead');
     await creator.getByRole('button', { name: 'Save Role' }).click();
     await expect(creator.getByText('Saved role "Floor Lead".')).toBeVisible();
+
+    // Creator can edit the newly created role in-place
+    await creator.getByRole('button', { name: 'Edit Floor Lead' }).click();
+    await creator.getByLabel('New role name').fill('Shift Lead');
+    await creator.getByRole('button', { name: 'Update Role' }).click();
+    await expect(creator.getByText('Saved role "Shift Lead".')).toBeVisible();
+
+    // Members & Tags tab exposes Creator's own row, custom tags, and all 12 ability overrides
+    await creator.getByRole('tab', { name: 'Members & Tags' }).click();
+    await expect(creator.getByText('Creator (You)')).toBeVisible();
+    await creator.getByLabel('Custom tag for Member').fill('VIP');
+    await creator.getByRole('button', { name: 'Add', exact: true }).nth(1).click();
+    await expect(creator.getByText('VIP ×')).toBeVisible();
+    await creator.getByRole('button', { name: /Show all 12 ability overrides/i }).nth(1).click();
+    await expect(creator.getByRole('button', { name: /ban_member/i })).toBeVisible();
+    await expect(creator.getByRole('button', { name: /host_stage_events/i })).toBeVisible();
+
+    // Bans & Controls tab exposes slow-mode control
+    await creator.getByRole('tab', { name: /Bans & Controls/i }).click();
+    await expect(creator.getByLabel('Chat slow mode interval')).toBeVisible();
     await creator.keyboard.press('Escape');
+
+    // Member cannot spoof reserved "Admin" status tag, CAN set "Focus"
+    await member.getByRole('button', { name: 'Set my status tag' }).click();
+    await member.getByLabel('Custom status tag').fill('Admin');
+    await member.getByRole('button', { name: 'Set', exact: true }).click();
+    await expect(member.getByText(/reserved authority tag/i)).toBeVisible();
+    await member.getByRole('button', { name: 'Focus' }).click();
+    await expect(member.getByRole('button', { name: 'Set my status tag' })).toContainText('#Focus');
 
     // Member sends a chat message; Creator reports it from ChatHub & resolves in Queue
     await member.getByRole('button', { name: /Open chat hub/i }).click();
@@ -74,6 +103,9 @@ test.describe('Milestone v1.4 RBAC, billboards, moderation & reports E2E', () =>
     await creator.getByRole('button', { name: /Queue \(1\)/i }).click();
     await expect(
       creator.getByLabel('Moderation queue').getByText(/Member: Check this message/i),
+    ).toBeVisible();
+    await expect(
+      creator.getByLabel('Moderation queue').getByRole('button', { name: /Delete Msg \(global\)/i }),
     ).toBeVisible();
     await creator.getByRole('button', { name: 'Resolve' }).click();
     await expect(creator.getByText('Mod Queue (0 open)')).toBeVisible();

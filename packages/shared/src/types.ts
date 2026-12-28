@@ -459,7 +459,7 @@ export const RoleDefinitionSchema = z.object({
 /** Inferred role definition type. */
 export type RoleDefinition = z.infer<typeof RoleDefinitionSchema>;
 
-/** Per-member role assignments and direct Creator-managed permission overrides. */
+/** Per-member role assignments, custom tags, status tag, and Creator-managed overrides. */
 export const MemberAccessStateSchema = z.object({
   userId: z.string().min(1),
   roleIds: z.array(z.string().min(1)),
@@ -468,6 +468,8 @@ export const MemberAccessStateSchema = z.object({
   effectivePermissions: z.array(PermissionSchema),
   highestPriority: z.number().int().min(0),
   isCreator: z.boolean(),
+  customTags: z.array(z.string().trim().min(1).max(20)).max(4).optional(),
+  statusTag: z.string().trim().min(1).max(20).nullable().optional(),
 });
 
 /** Inferred member access state type. */
@@ -645,6 +647,7 @@ export const ReportEntrySchema = z.object({
     title: z.string().optional(),
     body: z.string().optional(),
     authorName: z.string().optional(),
+    channel: ChatChannelSchema.optional(),
     imageUrl: z.string().optional(),
     capturedAt: z.number().int().nonnegative(),
   }),

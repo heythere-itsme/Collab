@@ -125,7 +125,18 @@ export async function buildServer(
     });
 
   await app.register(tokenRoute, { env, accessStore });
-  await app.register(inviteRoute, { env, inviteStore });
+  await app.register(inviteRoute, {
+    env,
+    inviteStore,
+    // R1.4: Require Creator / `manage_invites` or active private-zone access when a room is live.
+    canMintInvite: (roomName, zoneId, createdBy) => {
+      if (!accessStore.getCreatorId(roomName)) return true;
+      return (
+        accessStore.hasPermission(roomName, createdBy, 'manage_invites') ||
+        privateRoomRelay.isAuthorizedForZone(roomName, zoneId, createdBy)
+      );
+    },
+  });
   await app.register(postersRoute);
 
   return app;

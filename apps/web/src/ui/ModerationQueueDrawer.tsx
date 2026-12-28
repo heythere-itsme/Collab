@@ -23,6 +23,7 @@ export function ModerationQueueDrawer({ onClose }: { readonly onClose: () => voi
   const canModChat = useHasPermission('moderate_chat');
   const canRemovePoster = useHasPermission('remove_any_poster');
   const reports = useRoomStore((s) => s.reports);
+  const accessSnapshot = useRoomStore((s) => s.accessSnapshot);
 
   const [statusFilter, setStatusFilter] = useState<'all' | ReportStatus>('open');
   const [catFilter, setCatFilter] = useState<'all' | ReportCategory>('all');
@@ -113,10 +114,15 @@ export function ModerationQueueDrawer({ onClose }: { readonly onClose: () => voi
                 {rep.targetType === 'chat_message' && canModChat && (
                   <button
                     type="button"
-                    onClick={() => void socketClient.deleteChatMessage('global', rep.targetId)}
+                    onClick={() =>
+                      void socketClient.deleteChatMessage(
+                        rep.evidenceSnapshot.channel ?? 'global',
+                        rep.targetId,
+                      )
+                    }
                     className="rounded bg-ui-surface-alt px-1.5 py-0.5 text-[9px]"
                   >
-                    Delete Msg
+                    Delete Msg ({rep.evidenceSnapshot.channel ?? 'global'})
                   </button>
                 )}
                 {rep.targetType === 'poster' && canRemovePoster && (
@@ -131,10 +137,17 @@ export function ModerationQueueDrawer({ onClose }: { readonly onClose: () => voi
                 {rep.targetOwnerId && canMute && (
                   <button
                     type="button"
-                    onClick={() => void socketClient.serverMuteMember(rep.targetOwnerId!, true, 15)}
+                    onClick={() => {
+                      const alreadyMuted = Boolean(accessSnapshot?.serverMuted[rep.targetOwnerId!]);
+                      void socketClient.serverMuteMember(
+                        rep.targetOwnerId!,
+                        !alreadyMuted,
+                        alreadyMuted ? undefined : 15,
+                      );
+                    }}
                     className="rounded bg-ui-amber-bg px-1.5 py-0.5 text-[9px] text-ui-amber"
                   >
-                    Mute 15m
+                    {accessSnapshot?.serverMuted[rep.targetOwnerId] ? 'Unmute' : 'Mute 15m'}
                   </button>
                 )}
                 {rep.targetOwnerId && canKick && (

@@ -25,6 +25,13 @@ const OverrideSchema = z.object({
 const TransferCreatorSchema = z.object({
   newCreatorId: z.string().trim().min(1).max(64),
 });
+const SetCustomTagsSchema = z.object({
+  targetUserId: z.string().trim().min(1).max(64),
+  tags: z.array(z.string().max(32)).max(8),
+});
+const SetStatusTagSchema = z.object({
+  tag: z.string().max(32).nullable(),
+});
 
 export interface RolesRelay {
   readonly registerSocket: (socket: Socket) => void;
@@ -126,6 +133,36 @@ export function createRolesRelay(
         parsed.data.permission,
         parsed.data.mode,
       );
+      if (res.ok) broadcastAccessSnapshot(ctx.m.roomId);
+      ack?.(res);
+    });
+
+    socket.on('roles:set_tags', (raw: unknown, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      const ctx = getContext(socket);
+      const parsed = SetCustomTagsSchema.safeParse(raw);
+      if (!ctx || !parsed.success) {
+        ack?.({ ok: false, error: 'Invalid user tags payload.' });
+        return;
+      }
+      const res = accessStore.setMemberCustomTags(
+        ctx.m.roomId,
+        ctx.m.userId,
+        ctx.displayName,
+        parsed.data.targetUserId,
+        parsed.data.tags,
+      );
+      if (res.ok) broadcastAccessSnapshot(ctx.m.roomId);
+      ack?.(res);
+    });
+
+    socket.on('profile:set_status_tag', (raw: unknown, ack?: (res: { ok: boolean; error?: string }) => void) => {
+      const ctx = getContext(socket);
+      const parsed = SetStatusTagSchema.safeParse(raw);
+      if (!ctx || !parsed.success) {
+        ack?.({ ok: false, error: 'Invalid status tag payload.' });
+        return;
+      }
+      const res = accessStore.setOwnStatusTag(ctx.m.roomId, ctx.m.userId, parsed.data.tag);
       if (res.ok) broadcastAccessSnapshot(ctx.m.roomId);
       ack?.(res);
     });

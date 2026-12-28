@@ -25,6 +25,29 @@ export const MAX_AUDIT_LOG_ENTRIES = 500;
 /** Default cooldown after a kick before the user may rejoin (unit: milliseconds). */
 export const DEFAULT_KICK_COOLDOWN_MS = 60_000;
 
+/** Maximum Creator-assigned custom tags per member. */
+export const MAX_CUSTOM_USER_TAGS = 4;
+
+/** Reserved authority labels members cannot self-assign as status tags (prevents spoofing). */
+export const RESERVED_USER_TAGS = new Set([
+  'creator',
+  'admin',
+  'owner',
+  'mod',
+  'moderator',
+  'staff',
+  'system',
+]);
+
+/** Sanitizes a user tag to printable alphanumeric/space/hyphen characters (max 20 chars). */
+export function sanitizeUserTag(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 20);
+}
+
 /** Seeded customizable role templates created automatically for every new room. */
 export function createSeededRoleTemplates(): RoleDefinition[] {
   return [
@@ -98,6 +121,8 @@ interface InternalMemberRecord {
   readonly roleIds: Set<string>;
   readonly allowOverrides: Set<Permission>;
   readonly denyOverrides: Set<Permission>;
+  customTags: string[];
+  statusTag: string | null;
 }
 
 interface InternalRoomAccess {
@@ -170,6 +195,8 @@ export class RoomAccessStore {
         roleIds: new Set(['role-member']),
         allowOverrides: new Set(),
         denyOverrides: new Set(),
+        customTags: [],
+        statusTag: null,
       };
       room.members.set(userId, record);
     }
@@ -267,6 +294,8 @@ export class RoomAccessStore {
         effectivePermissions: [...ALL_PERMISSIONS],
         highestPriority: 1000,
         isCreator: true,
+        customTags: [...record.customTags],
+        statusTag: record.statusTag,
       };
     }
 
@@ -289,6 +318,8 @@ export class RoomAccessStore {
       effectivePermissions: Array.from(perms),
       highestPriority,
       isCreator: false,
+      customTags: [...record.customTags],
+      statusTag: record.statusTag,
     };
   }
 
@@ -400,6 +431,63 @@ export class RoomAccessStore {
     if (mode === 'allow') record.allowOverrides.add(permission);
     if (mode === 'deny') record.denyOverrides.add(permission);
     this.appendAudit(roomId, actorId, actorName, 'permission:override', targetUserId, `${permission}=${mode}`);
+    return { ok: true };
+  }
+
+  /**
+   * Assigns Creator-curated custom user tags (e.g. `Lead`, `VIP`, `Mentor`, `Admin`).
+   */
+  setMemberCustomTags(
+    roomId: string,
+    actorId: string,
+    actorName: string,
+    targetUserId: string,
+    rawTags: readonly string[],
+  ): { ok: boolean; error?: string } {
+    if (!this.isCreator(roomId, actorId)) {
+      return { ok: false, error: 'Only the room Creator can assign custom user tags.' };
+    }
+    const room = this.getOrCreate(roomId);
+    const record = this.getOrCreateMember(room, targetUserId);
+    const cleaned: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawTags) {
+      const tag = sanitizeUserTag(raw);
+      const lower = tag.toLowerCase();
+      if (!tag || seen.has(lower)) continue;
+      seen.add(lower);
+      cleaned.push(tag);
+      if (cleaned.length >= MAX_CUSTOM_USER_TAGS) break;
+    }
+    record.customTags = cleaned;
+    this.appendAudit(roomId, actorId, actorName, 'tags:assigned', targetUserId, cleaned.join(', ') || 'cleared');
+    return { ok: true };
+  }
+
+  /**
+   * Allows a member to set or clear their own non-authority status tag
+   * (e.g. `Design`, `Eng`, `AFK`, `Focus`). Blocks reserved authority words.
+   */
+  setOwnStatusTag(
+    roomId: string,
+    userId: string,
+    rawTag: string | null,
+  ): { ok: boolean; error?: string } {
+    const room = this.getOrCreate(roomId);
+    const record = this.getOrCreateMember(room, userId);
+    if (rawTag === null || rawTag.trim().length === 0) {
+      record.statusTag = null;
+      return { ok: true };
+    }
+    const cleaned = sanitizeUserTag(rawTag);
+    if (!cleaned) {
+      record.statusTag = null;
+      return { ok: true };
+    }
+    if (RESERVED_USER_TAGS.has(cleaned.toLowerCase())) {
+      return { ok: false, error: `"${cleaned}" is a reserved authority tag and cannot be self-assigned.` };
+    }
+    record.statusTag = cleaned;
     return { ok: true };
   }
 

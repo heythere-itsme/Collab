@@ -214,6 +214,7 @@ export function createInviteStore(
 export interface InviteRouteOptions {
   readonly env: Pick<ServerEnv, 'LIVEKIT_API_SECRET'>;
   readonly inviteStore?: InviteStore;
+  readonly canMintInvite?: (roomName: string, zoneId: string, createdBy: string) => boolean;
 }
 
 const TokenParamsSchema = z.object({
@@ -245,11 +246,15 @@ export const inviteRoute: FastifyPluginAsync<InviteRouteOptions> = async (fastif
         body: CreateInviteLinkRequestSchema,
         response: {
           200: CreateInviteLinkResponseSchema,
+          403: z.object({ ok: z.literal(false), error: z.string() }),
         },
       },
     },
-    async (request) => {
+    async (request, reply) => {
       const { roomName, zoneId, createdBy, expiresInSeconds, maxUses } = request.body;
+      if (options.canMintInvite && !options.canMintInvite(roomName, zoneId, createdBy)) {
+        return reply.code(403).send({ ok: false, error: 'Missing manage_invites permission.' });
+      }
       return store.create({
         roomName,
         zoneId,

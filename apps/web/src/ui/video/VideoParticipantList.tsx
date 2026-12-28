@@ -5,6 +5,7 @@
  */
 
 import type { ReactElement } from 'react';
+import { useRoomStore } from '../../store/useRoomStore';
 import type { VideoTileItem } from './VideoTile';
 
 export interface VideoParticipantListProps {
@@ -18,6 +19,7 @@ export function VideoParticipantList({
   onPinToggle,
   onVolumeChange,
 }: VideoParticipantListProps): ReactElement {
+  const setContextMenuTarget = useRoomStore((s) => s.setContextMenuTarget);
   return (
     <aside
       aria-label="Video call participants"
@@ -36,11 +38,28 @@ export function VideoParticipantList({
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-medium">
-              {item.displayName}
-              {item.isLocal ? ' (You)' : ''}
-              {item.isScreenShare ? ' [LIVE]' : ''}
-            </span>
+            {item.isLocal ? (
+              <span className="truncate font-medium">
+                {item.displayName} (You)
+                {item.isScreenShare ? ' [LIVE]' : ''}
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={(ev) =>
+                  setContextMenuTarget({
+                    userId: item.peerId,
+                    displayName: item.displayName,
+                    x: ev.clientX,
+                    y: ev.clientY,
+                  })
+                }
+                className="truncate text-left font-medium hover:underline"
+              >
+                {item.displayName}
+                {item.isScreenShare ? ' [LIVE]' : ''}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onPinToggle(item.id)}
@@ -49,6 +68,36 @@ export function VideoParticipantList({
               {item.isPinned ? 'Unpin' : 'Pin'}
             </button>
           </div>
+          {(item.roleBadgeName || (item.customTags && item.customTags.length > 0) || item.statusTag || item.isServerMuted) && (
+            <div className="flex flex-wrap gap-1">
+              {item.roleBadgeName && (
+                <span
+                  className="font-pixel rounded px-1 py-0.5 text-[8px] font-bold text-ui-panel"
+                  style={{ backgroundColor: item.roleBadgeColor ?? 'var(--color-avatar-remote)' }}
+                >
+                  {item.roleBadgeName}
+                </span>
+              )}
+              {item.customTags?.map((tag) => (
+                <span
+                  key={tag}
+                  className="font-pixel rounded border border-avatar-remote/60 bg-avatar-remote/15 px-1 text-[8px] text-avatar-remote"
+                >
+                  {tag}
+                </span>
+              ))}
+              {item.statusTag && (
+                <span className="font-pixel rounded bg-ui-surface px-1 text-[8px] text-ui-text-muted">
+                  {item.statusTag}
+                </span>
+              )}
+              {item.isServerMuted && (
+                <span className="font-pixel rounded bg-ui-amber-bg px-1 text-[8px] text-ui-amber">
+                  Server-muted
+                </span>
+              )}
+            </div>
+          )}
           {!item.isLocal && (
             <label className="flex items-center gap-2 text-[10px] text-ui-text-muted">
               <span>Vol</span>

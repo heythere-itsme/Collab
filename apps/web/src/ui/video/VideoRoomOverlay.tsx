@@ -11,10 +11,9 @@
  */
 
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
-import { COLORS, type ColorTokenKey } from '../../config/colors.config';
 import { liveKitManager } from '../../network/LiveKitManager';
 import { socketClient } from '../../network/SocketClient';
-import { getMemberHighestBadge, useHasPermission } from '../../store/usePermissions';
+import { getMemberTags, useHasPermission } from '../../store/usePermissions';
 import { useRoomStore } from '../../store/useRoomStore';
 import { VideoControlBar } from './VideoControlBar';
 import { VideoParticipantList } from './VideoParticipantList';
@@ -61,14 +60,23 @@ export function VideoRoomOverlay(): ReactElement | null {
   const activeStageMod = activeVideoZoneId ? stageModStates[activeVideoZoneId] : undefined;
   const handRaised = Boolean(activeStageMod?.raisedHands.some((h) => h.userId === identity));
 
-  const badgePropsFor = (peerId: string): { roleBadgeName?: string; roleBadgeColor?: string } => {
-    const badge = getMemberHighestBadge(accessSnapshot, peerId);
-    if (!badge) return {};
-    const color =
-      badge.badgeColorToken in COLORS
-        ? COLORS[badge.badgeColorToken as ColorTokenKey].hex
-        : COLORS.avatarRemote.hex;
-    return { roleBadgeName: badge.name, roleBadgeColor: color };
+  const badgePropsFor = (peerId: string): {
+    roleBadgeName?: string;
+    roleBadgeColor?: string;
+    customTags?: readonly string[];
+    statusTag?: string | null;
+    isServerMuted?: boolean;
+  } => {
+    const info = getMemberTags(accessSnapshot, peerId);
+    const isServerMuted = Boolean(accessSnapshot?.serverMuted[peerId]);
+    return {
+      ...(info.roleBadge
+        ? { roleBadgeName: info.roleBadge.name, roleBadgeColor: info.roleColorHex }
+        : {}),
+      ...(info.customTags.length > 0 ? { customTags: info.customTags } : {}),
+      ...(info.statusTag ? { statusTag: info.statusTag } : {}),
+      isServerMuted,
+    };
   };
 
   const localVideoZone = useMemo(

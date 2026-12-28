@@ -22,7 +22,7 @@ import {
   type ReactNode,
 } from 'react';
 import { socketClient } from '../network/SocketClient';
-import { getMemberHighestBadge, useHasPermission } from '../store/usePermissions';
+import { getMemberTags, useHasPermission } from '../store/usePermissions';
 import { useRoomStore } from '../store/useRoomStore';
 
 const FOCUS_RING =
@@ -563,12 +563,32 @@ export function ChatHub(): ReactElement {
                       </button>
                     )}
                     {(() => {
-                      const badge = getMemberHighestBadge(accessSnapshot, msg.senderId);
-                      return badge ? (
-                        <span className="font-pixel rounded bg-avatar-local/20 px-1 text-[8px] text-avatar-local">
-                          {badge.name}
-                        </span>
-                      ) : null;
+                      const tags = getMemberTags(accessSnapshot, msg.senderId);
+                      return (
+                        <>
+                          {tags.roleBadge && (
+                            <span
+                              className="font-pixel rounded px-1 text-[8px] font-bold text-ui-panel"
+                              style={{ backgroundColor: tags.roleColorHex }}
+                            >
+                              {tags.roleBadge.name}
+                            </span>
+                          )}
+                          {tags.customTags.map((t) => (
+                            <span
+                              key={t}
+                              className="font-pixel rounded border border-avatar-remote/60 bg-avatar-remote/15 px-1 text-[8px] text-avatar-remote"
+                            >
+                              {t}
+                            </span>
+                          ))}
+                          {tags.statusTag && (
+                            <span className="font-pixel rounded bg-ui-surface px-1 text-[8px] text-ui-text-muted">
+                              {tags.statusTag}
+                            </span>
+                          )}
+                        </>
+                      );
                     })()}
                   </span>
                   <div className="flex items-center gap-1.5 text-ui-text-muted">

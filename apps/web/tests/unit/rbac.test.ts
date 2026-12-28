@@ -83,4 +83,38 @@ describe('RoomAccessStore (R1.1 RBAC & R1.4 hierarchy)', () => {
     expect(actions).toContain('member:banned');
     expect(actions).toContain('member:unbanned');
   });
+
+  it('enforces Creator-only custom tags and blocks reserved authority status tags', () => {
+    const store = new RoomAccessStore('test-secret-32-chars-minimum!!!!');
+    store.ensureMemberOnJoin('hq', 'creator');
+    store.ensureMemberOnJoin('hq', 'guest');
+
+    // Non-creator cannot assign custom tags
+    expect(store.setMemberCustomTags('hq', 'guest', 'Guest', 'guest', ['Admin']).ok).toBe(false);
+
+    // Creator assigns sanitized, capped (max 4) custom tags
+    expect(
+      store.setMemberCustomTags('hq', 'creator', 'Creator', 'guest', [
+        'VIP',
+        'vip',
+        'Mentor',
+        'Design',
+        'Lead',
+        'Overflow',
+      ]).ok,
+    ).toBe(true);
+    const access = store.getMemberAccess('hq', 'guest');
+    expect(access.customTags).toEqual(['VIP', 'Mentor', 'Design', 'Lead']);
+
+    // Member cannot spoof authority words via self status tag
+    expect(store.setOwnStatusTag('hq', 'guest', 'Admin').ok).toBe(false);
+    expect(store.setOwnStatusTag('hq', 'guest', 'Creator').ok).toBe(false);
+    expect(store.setOwnStatusTag('hq', 'guest', 'Moderator').ok).toBe(false);
+
+    // Member can set and clear safe status tags
+    expect(store.setOwnStatusTag('hq', 'guest', 'Focus').ok).toBe(true);
+    expect(store.getMemberAccess('hq', 'guest').statusTag).toBe('Focus');
+    expect(store.setOwnStatusTag('hq', 'guest', null).ok).toBe(true);
+    expect(store.getMemberAccess('hq', 'guest').statusTag).toBeNull();
+  });
 });

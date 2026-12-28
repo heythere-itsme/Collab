@@ -180,6 +180,8 @@ export class AvatarSprite {
   private readonly fallbackCircle: Graphics | null;
   private readonly nameplateBg: Graphics;
   private readonly nameplateText: Text;
+  private readonly roleBadgeBg: Graphics;
+  private readonly roleBadgeText: Text;
   private readonly roleDot: Graphics;
 
   private blockyTextures: BlockyDirectionalTextures | null = null;
@@ -280,6 +282,17 @@ export class AvatarSprite {
     this.hudView.position.set(Math.round(this.currentX), Math.round(this.currentY));
 
     this.nameplateBg = new Graphics();
+    this.roleBadgeBg = new Graphics();
+    this.roleBadgeText = new Text({
+      text: '',
+      style: {
+        fill: COLORS.uiPanel.hex,
+        fontFamily: 'ui-monospace, Consolas, "Courier New", monospace',
+        fontSize: 8,
+        fontWeight: '700',
+      },
+    });
+    this.roleBadgeText.anchor.set(0.5, 0.5);
     this.roleDot = new Graphics();
     this.nameplateText = new Text({
       text: '',
@@ -292,7 +305,13 @@ export class AvatarSprite {
     });
     this.nameplateText.anchor.set(0.5, 0.5);
     this.nameplateText.position.set(0, -40);
-    this.hudView.addChild(this.nameplateBg, this.roleDot, this.nameplateText);
+    this.hudView.addChild(
+      this.nameplateBg,
+      this.roleDot,
+      this.nameplateText,
+      this.roleBadgeBg,
+      this.roleBadgeText,
+    );
     this.setMeta(
       options.meta ?? {
         displayName: options.isLocal ? 'You' : 'Peer',
@@ -354,8 +373,8 @@ export class AvatarSprite {
   }
 
   /**
-   * Updates the crisp pixel nameplate pill and role indicator icons
-   * (owner crown, R1.1 role badge chip, muted mic-off badge, in-video-call dot).
+   * Updates the crisp pixel nameplate pill with a separate color-coded role tag
+   * pill above the name (plus owner crown, muted mic-off badge, in-video dot).
    */
   setMeta(meta: AvatarNameplateMeta): void {
     const key = `${meta.displayName}|${meta.isOwner ? 1 : 0}|${meta.isMuted ? 1 : 0}|${meta.inVideoCall ? 1 : 0}|${meta.roleBadgeName ?? ''}|${meta.roleBadgeColor ?? ''}`;
@@ -363,12 +382,11 @@ export class AvatarSprite {
     this.lastMetaKey = key;
 
     const prefix = meta.isOwner ? '★ ' : '';
-    const roleTag = meta.roleBadgeName ? ` [${meta.roleBadgeName}]` : '';
     const suffix = meta.isMuted ? ' [M]' : '';
-    const label = `${prefix}${meta.displayName}${roleTag}${suffix}`;
+    const label = `${prefix}${meta.displayName}${suffix}`;
     this.nameplateText.text = label;
 
-    const hasDot = Boolean(meta.inVideoCall || meta.roleBadgeColor);
+    const hasDot = Boolean(meta.inVideoCall);
     const textW = Math.max(28, label.length * 6.4);
     const pillW = Math.ceil(textW + (hasDot ? 18 : 10));
     const pillH = 16;
@@ -383,15 +401,30 @@ export class AvatarSprite {
 
     this.roleDot.clear();
     if (hasDot) {
-      const dotColor = meta.inVideoCall
-        ? COLORS.zoneHighlight.hex
-        : (meta.roleBadgeColor ?? COLORS.avatarRemote.hex);
       this.roleDot
         .circle(-pillW / 2 + 7, pillY + pillH / 2, 3)
-        .fill({ color: dotColor });
+        .fill({ color: COLORS.zoneHighlight.hex });
       this.nameplateText.position.set(4, pillY + pillH / 2);
     } else {
       this.nameplateText.position.set(0, pillY + pillH / 2);
+    }
+
+    this.roleBadgeBg.clear();
+    if (meta.roleBadgeName) {
+      const badgeLabel = meta.roleBadgeName.toUpperCase();
+      this.roleBadgeText.text = badgeLabel;
+      this.roleBadgeText.visible = true;
+      const bw = Math.max(26, Math.ceil(badgeLabel.length * 5.6 + 8));
+      const bh = 12;
+      const by = pillY - bh - 3;
+      this.roleBadgeBg
+        .roundRect(-bw / 2 - 1, by - 1, bw + 2, bh + 2, 3)
+        .fill({ color: COLORS.wallOutline.hex, alpha: 0.95 })
+        .roundRect(-bw / 2, by, bw, bh, 2)
+        .fill({ color: meta.roleBadgeColor ?? COLORS.avatarRemote.hex, alpha: 0.96 });
+      this.roleBadgeText.position.set(0, by + bh / 2);
+    } else {
+      this.roleBadgeText.visible = false;
     }
   }
 

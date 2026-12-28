@@ -26,6 +26,9 @@ export interface VideoTileItem {
   readonly volume: number;
   readonly roleBadgeName?: string | undefined;
   readonly roleBadgeColor?: string | undefined;
+  readonly customTags?: readonly string[] | undefined;
+  readonly statusTag?: string | null | undefined;
+  readonly isServerMuted?: boolean | undefined;
   readonly track: RemoteVideoTrack | LocalVideoTrack | null;
 }
 
@@ -154,6 +157,19 @@ export function VideoTile({
             style={{ backgroundColor: item.roleBadgeColor ?? 'var(--color-avatar-remote)' }}
           >
             {item.roleBadgeName}
+          </span>
+        )}
+        {item.customTags?.slice(0, 1).map((tag) => (
+          <span
+            key={tag}
+            className="font-pixel shrink-0 rounded border border-avatar-remote/60 bg-avatar-remote/20 px-1 text-[8px] text-avatar-remote"
+          >
+            {tag}
+          </span>
+        ))}
+        {item.isServerMuted && (
+          <span className="font-pixel shrink-0 rounded bg-ui-amber-bg px-1 text-[8px] text-ui-amber">
+            SrvMuted
           </span>
         )}
         {item.isMuted && (

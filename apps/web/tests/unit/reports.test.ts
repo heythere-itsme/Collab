@@ -80,10 +80,11 @@ describe('ReportsRelay (R1.6 server evidence & privacy)', () => {
     // Non-moderator Alice cannot view the queue
     expect(reportsRelay.getReportsForMod('hq', 'alice')).toEqual([]);
 
-    // Creator sees authoritative server evidence snapshot
+    // Creator sees authoritative server evidence snapshot including exact channel
     const queue = reportsRelay.getReportsForMod('hq', 'creator');
     expect(queue).toHaveLength(1);
     expect(queue[0]?.evidenceSnapshot.body).toBe('server-authoritative-quote');
     expect(queue[0]?.evidenceSnapshot.authorName).toBe('Bob');
+    expect(queue[0]?.evidenceSnapshot.channel).toBe('global');
   });
 });

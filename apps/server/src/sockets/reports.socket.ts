@@ -118,6 +118,7 @@ export function createReportsRelay(
             targetOwnerId = msg.senderId;
             evidence.body = msg.body;
             evidence.authorName = msg.senderName;
+            evidence.channel = msg.channel ?? 'proximity';
           }
         } else if (parsed.data.targetType === 'poster') {
           const poster = deps.findPoster(m.roomId, parsed.data.targetId);
