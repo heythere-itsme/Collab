@@ -6,6 +6,7 @@
  * @see Step 1.2 — PixiJS v8 stage initialization and delta-time local movement
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
+ * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
  */
 
 import { Application, Container, Graphics, Text, type Ticker } from 'pixi.js';
@@ -196,9 +197,10 @@ export class StageManager {
       );
       this.avatarX = safeSpawn.x;
       this.avatarY = safeSpawn.y;
-      // Seed listener position before attaching ZoneManager so spawn zone commits immediately.
+      // Seed listener position before attaching ZoneManager/occlusion walls so spawn state commits immediately.
       spatialAudioEngine.setListenerPosition(this.avatarX, this.avatarY);
       spatialAudioEngine.attachZoneManager(this.zoneManager);
+      spatialAudioEngine.setOcclusionWalls(floorplan.walls);
     } else {
       this.avatarX = app.screen.width / 2;
       this.avatarY = app.screen.height / 2;
@@ -366,6 +368,7 @@ export class StageManager {
     this.destroyed = true;
     this.input.detach();
     spatialAudioEngine.attachZoneManager(null);
+    spatialAudioEngine.setOcclusionWalls(null);
     this.collisionSystem = null;
     this.zoneManager = null;
 

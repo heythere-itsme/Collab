@@ -5,11 +5,15 @@
  * @module @collab/web/engine/audio/SpatialAudioEngine
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
+ * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
  */
 
 import { PHYSICS_CONFIG } from '../../config/physics.config';
+import { isLineOfSightOccluded } from '../physics/RaycastOcclusion';
+import type { WorldRect } from '../physics/TiledMapParser';
 import type { ZoneManager } from '../physics/ZoneManager';
 import {
+  OCCLUDED_GAIN_MULTIPLIER,
   PeerAudioGraph,
   POSITION_SMOOTHING_TIME_CONSTANT_S,
   type PeerAudioGraphFactories,
@@ -58,6 +62,7 @@ export class SpatialAudioEngine {
 
   private context: AudioContext | null = null;
   private zoneManager: ZoneManager | null = null;
+  private occlusionWalls: readonly WorldRect[] = [];
   private readonly peers = new Map<string, PeerAudioGraph>();
   private readonly peerPositions = new Map<string, WorldPoint2D>();
   private listenerPosition: WorldPoint2D = { x: 0, y: 0 };
@@ -91,6 +96,14 @@ export class SpatialAudioEngine {
   }
 
   /**
+   * Configures the wall AABBs used for 2D line-of-sight occlusion raycasts.
+   */
+  setOcclusionWalls(walls: readonly WorldRect[] | null): void {
+    this.occlusionWalls = walls ?? [];
+    this.applyAllPeerAudioStates();
+  }
+
+  /**
    * Attaches a `ZoneManager` so private-zone isolation smoothly ramps outside
    * peers' `GainNode`s to `0` (and back to `1` when matching the listener zone).
    */
@@ -107,7 +120,7 @@ export class SpatialAudioEngine {
     } else {
       this.listenerZone = null;
     }
-    this.applyAllPeerGains();
+    this.applyAllPeerAudioStates();
   }
 
   /**
@@ -142,7 +155,7 @@ export class SpatialAudioEngine {
     }
 
     if (changed) {
-      this.applyAllPeerGains();
+      this.applyAllPeerAudioStates();
     }
 
     return this.listenerZone;
@@ -179,12 +192,12 @@ export class SpatialAudioEngine {
       listener.setPosition(x, 0, y);
     }
 
-    this.applyAllPeerGains();
+    this.applyAllPeerAudioStates();
   }
 
   /**
    * Updates a remote peer's 2D world position `(x, y)` and smoothly steers its
-   * `PannerNode` on the XZ plane `(x, 0, y)` plus private-zone isolation gain.
+   * `PannerNode` on the XZ plane `(x, 0, y)`, occlusion filter, and gain.
    */
   setPeerPosition(peerId: string, x: number, y: number): void {
     const nextPos: WorldPoint2D = { x, y };
@@ -198,7 +211,8 @@ export class SpatialAudioEngine {
       return;
     }
 
-    graph.updateTransform(nextPos, this.computePeerTargetGain(peerId, nextPos));
+    const state = this.computePeerAudioState(peerId, nextPos);
+    graph.updateTransform(nextPos, state.targetGain, state.occluded);
   }
 
   /**
@@ -206,7 +220,7 @@ export class SpatialAudioEngine {
    */
   setMasterGain(gain: number): void {
     this.masterGain = Math.max(0, gain);
-    this.applyAllPeerGains();
+    this.applyAllPeerAudioStates();
   }
 
   /**
@@ -235,7 +249,7 @@ export class SpatialAudioEngine {
     if (this.zoneManager) {
       this.zoneManager.updateEntityPosition(peerId, initialPos);
     }
-    const initialGain = this.computePeerTargetGain(peerId, initialPos);
+    const initialState = this.computePeerAudioState(peerId, initialPos);
 
     const graph = new PeerAudioGraph({
       peerId,
@@ -243,7 +257,8 @@ export class SpatialAudioEngine {
       context,
       destination: context.destination,
       initialPosition: initialPos,
-      initialDistanceGain: initialGain,
+      initialDistanceGain: initialState.targetGain,
+      initialOccluded: initialState.occluded,
       factories: this.factories,
     });
 
@@ -291,7 +306,10 @@ export class SpatialAudioEngine {
     this.peerPositions.clear();
   }
 
-  private computePeerTargetGain(peerId: string, peerPos: WorldPoint2D): number {
+  private computePeerAudioState(
+    peerId: string,
+    peerPos: WorldPoint2D,
+  ): { readonly targetGain: number; readonly occluded: boolean | undefined } {
     const distanceGain = computeCutoffGain(this.listenerPosition, peerPos);
     const zoneGain = this.zoneManager
       ? this.zoneManager.getIsolationGain(
@@ -299,13 +317,34 @@ export class SpatialAudioEngine {
           this.zoneManager.getActiveZone(peerId),
         )
       : 1;
-    return distanceGain * zoneGain * this.masterGain;
+
+    // Skip occlusion raycasts when a peer is beyond `maxDistance`, isolated in
+    // a different private zone, or silenced by master gain.
+    if (distanceGain === 0 || zoneGain === 0 || this.masterGain === 0) {
+      return { targetGain: 0, occluded: undefined };
+    }
+
+    if (this.occlusionWalls.length === 0) {
+      return { targetGain: distanceGain * zoneGain * this.masterGain, occluded: false };
+    }
+
+    const occluded = isLineOfSightOccluded(this.listenerPosition, peerPos, this.occlusionWalls);
+    const occlusionGain = occluded ? OCCLUDED_GAIN_MULTIPLIER : 1;
+
+    return {
+      targetGain: distanceGain * zoneGain * this.masterGain * occlusionGain,
+      occluded,
+    };
   }
 
-  private applyAllPeerGains(): void {
+  private applyAllPeerAudioStates(): void {
     for (const [peerId, graph] of this.peers) {
       const peerPos = this.peerPositions.get(peerId) ?? { x: 0, y: 0 };
-      graph.setGain(this.computePeerTargetGain(peerId, peerPos));
+      const state = this.computePeerAudioState(peerId, peerPos);
+      if (state.occluded !== undefined) {
+        graph.setOccluded(state.occluded);
+      }
+      graph.setGain(state.targetGain);
     }
   }
 

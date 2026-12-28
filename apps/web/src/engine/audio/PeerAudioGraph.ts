@@ -1,10 +1,11 @@
 /**
  * @fileoverview Encapsulates the per-peer Web Audio spatialization graph:
- * `MediaStreamAudioSourceNode -> PannerNode (HRTF, inverse) -> GainNode -> destination`.
+ * `MediaStreamAudioSourceNode -> BiquadFilterNode (lowpass) -> PannerNode (HRTF, inverse) -> GainNode -> destination`.
  * Includes the Chromium muted-`<audio>` workaround, XZ coordinate mapping,
- * `setTargetAtTime` smoothing to prevent zipper clicks, and full node disposal.
+ * wall-occlusion frequency ramping, `setTargetAtTime` smoothing, and full node disposal.
  * @module @collab/web/engine/audio/PeerAudioGraph
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
+ * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
  */
 
 import { PHYSICS_CONFIG } from '../../config/physics.config';
@@ -14,6 +15,21 @@ export const POSITION_SMOOTHING_TIME_CONSTANT_S = 0.03;
 
 /** Exponential smoothing time constant for gain changes and cutoffs (unit: seconds). */
 export const GAIN_SMOOTHING_TIME_CONSTANT_S = 0.04;
+
+/** Exponential smoothing time constant for lowpass occlusion filter sweeps (unit: seconds). */
+export const OCCLUSION_FREQ_TIME_CONSTANT_S = 0.06;
+
+/** Lowpass cutoff frequency when line-of-sight is clear (unit: Hz). */
+export const CLEAR_CUTOFF_FREQ_HZ = 20000;
+
+/** Lowpass cutoff frequency when occluded by a wall (unit: Hz). */
+export const OCCLUDED_CUTOFF_FREQ_HZ = 600;
+
+/** Minimum safe cutoff frequency clamping away from 0 Hz / invalid values (unit: Hz). */
+const MIN_SAFE_FREQ_HZ = 20;
+
+/** Gain multiplier applied alongside lowpass filtering when occluded by a wall (unit: dimensionless ratio). */
+export const OCCLUDED_GAIN_MULTIPLIER = 0.65;
 
 /** 2D world-space coordinate point from the canvas stage (unit: pixels). */
 export interface WorldPoint2D {
@@ -35,6 +51,7 @@ export interface PeerAudioGraphOptions {
   readonly destination: AudioNode;
   readonly initialPosition: WorldPoint2D;
   readonly initialDistanceGain: number;
+  readonly initialOccluded?: boolean | undefined;
   readonly factories?: PeerAudioGraphFactories | undefined;
 }
 
@@ -58,8 +75,10 @@ export class PeerAudioGraph {
   private readonly stream: MediaStream;
   private readonly audioElement: HTMLAudioElement | null;
   private readonly sourceNode: MediaStreamAudioSourceNode;
+  private readonly filterNode: BiquadFilterNode;
   private readonly pannerNode: PannerNode;
   private readonly gainNode: GainNode;
+  private occluded: boolean;
   private disposed = false;
 
   constructor(options: PeerAudioGraphOptions) {
@@ -97,6 +116,15 @@ export class PeerAudioGraph {
 
     this.sourceNode = this.context.createMediaStreamSource(this.stream);
 
+    this.occluded = options.initialOccluded ?? false;
+    this.filterNode = this.context.createBiquadFilter();
+    this.filterNode.type = 'lowpass';
+    // Flat Butterworth resonance avoids artificial peaking when sweeping cutoff.
+    this.filterNode.Q.value = Math.SQRT1_2;
+    this.filterNode.frequency.value = this.occluded
+      ? OCCLUDED_CUTOFF_FREQ_HZ
+      : CLEAR_CUTOFF_FREQ_HZ;
+
     this.pannerNode = this.context.createPanner();
     this.pannerNode.panningModel = 'HRTF';
     this.pannerNode.distanceModel = 'inverse';
@@ -116,17 +144,19 @@ export class PeerAudioGraph {
     this.pannerNode.positionY.value = 0;
     this.pannerNode.positionZ.value = options.initialPosition.y;
 
-    // Graph topology: MediaStreamAudioSourceNode -> PannerNode -> GainNode -> destination
-    this.sourceNode.connect(this.pannerNode);
+    // Graph topology:
+    // MediaStreamAudioSourceNode -> BiquadFilterNode (lowpass) -> PannerNode -> GainNode -> destination
+    this.sourceNode.connect(this.filterNode);
+    this.filterNode.connect(this.pannerNode);
     this.pannerNode.connect(this.gainNode);
     this.gainNode.connect(options.destination);
   }
 
   /**
-   * Smoothly updates the peer's 3D panner position on the XZ plane `(x, 0, y)`
-   * and target attenuation gain.
+   * Smoothly updates the peer's 3D panner position on the XZ plane `(x, 0, y)`,
+   * target attenuation gain, and optional wall-occlusion filter cutoff.
    */
-  updateTransform(position: WorldPoint2D, targetGain: number): void {
+  updateTransform(position: WorldPoint2D, targetGain: number, occluded?: boolean): void {
     if (this.disposed) {
       return;
     }
@@ -148,7 +178,35 @@ export class PeerAudioGraph {
       POSITION_SMOOTHING_TIME_CONSTANT_S,
     );
 
+    if (occluded !== undefined) {
+      this.setOccluded(occluded);
+    }
+
     this.setGain(targetGain);
+  }
+
+  /**
+   * Smoothly ramps the lowpass filter cutoff between muffled (600 Hz) and clear
+   * (20000 Hz) using `setTargetAtTime()`.
+   */
+  setOccluded(occluded: boolean): void {
+    if (this.disposed || this.occluded === occluded) {
+      return;
+    }
+
+    this.occluded = occluded;
+    const rawTargetHz = occluded ? OCCLUDED_CUTOFF_FREQ_HZ : CLEAR_CUTOFF_FREQ_HZ;
+    const safeTargetHz = Math.min(Math.max(rawTargetHz, MIN_SAFE_FREQ_HZ), CLEAR_CUTOFF_FREQ_HZ);
+
+    // Frequency ramping:
+    // Use `setTargetAtTime()` instead of `exponentialRampToValueAtTime()` (which
+    // throws or produces NaN when ramping to 0 Hz and conflicts with mid-flight
+    // reversals). Exponential approach yields smooth, click-free crisp <-> muffled sweeps.
+    this.filterNode.frequency.setTargetAtTime(
+      safeTargetHz,
+      this.context.currentTime,
+      OCCLUSION_FREQ_TIME_CONSTANT_S,
+    );
   }
 
   /**
@@ -159,7 +217,7 @@ export class PeerAudioGraph {
       return;
     }
 
-    const clamped = Math.max(0, targetGain);
+    const clamped = Number.isFinite(targetGain) ? Math.max(0, targetGain) : 0;
     // `setTargetAtTime()` ramps gain exponentially instead of stepping instantaneously,
     // preventing zipper clicks during distance cutoffs or volume changes.
     this.gainNode.gain.setTargetAtTime(
@@ -180,6 +238,7 @@ export class PeerAudioGraph {
     this.disposed = true;
 
     this.sourceNode.disconnect();
+    this.filterNode.disconnect();
     this.pannerNode.disconnect();
     this.gainNode.disconnect();
 
