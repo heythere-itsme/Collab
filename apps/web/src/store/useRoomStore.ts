@@ -5,11 +5,36 @@
  * @module @collab/web/store/useRoomStore
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
+ * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
  */
 
 import type { ChatMessage } from '@collab/shared';
 import type { RemoteVideoTrack } from 'livekit-client';
 import { create } from 'zustand';
+import { COLORS } from '../config/colors.config';
+import type { ParsedFloorplan } from '../engine/physics/TiledMapParser';
+
+/** Selectable avatar appearance presets for the pre-join lobby. */
+export interface AvatarPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly colorHex: string;
+}
+
+export const AVATAR_PRESETS: readonly AvatarPreset[] = [
+  { id: 'sky', label: 'Sky', colorHex: COLORS.avatarLocal.hex },
+  { id: 'violet', label: 'Violet', colorHex: COLORS.avatarRemote.hex },
+  { id: 'emerald', label: 'Emerald', colorHex: COLORS.zoneHighlight.hex },
+  { id: 'amber', label: 'Amber', colorHex: '#F59E0B' },
+] as const;
+
+/** Active floating emoji reaction burst item. */
+export interface EmojiBurstItem {
+  readonly id: string;
+  readonly emoji: string;
+  readonly xOffsetPct: number;
+  readonly createdAt: number;
+}
 
 /** Maximum retained proximity chat messages in client memory. */
 const MAX_CHAT_HISTORY = 100;
@@ -48,6 +73,12 @@ export interface RoomStoreState {
   localZoneName: string | null;
   localZoneLabel: string | null;
   peerZones: Record<string, string | null>;
+  selectedMicId: string;
+  selectedSpeakerId: string;
+  selectedAvatarPresetId: string;
+  showAudioRadius: boolean;
+  floorplan: ParsedFloorplan | null;
+  emojiBursts: readonly EmojiBurstItem[];
   isScreenSharing: boolean;
   screenShareNotice: string | null;
   remoteScreenShares: Record<string, RemoteScreenShareState>;
@@ -63,6 +94,13 @@ export interface RoomStoreState {
   setLocalPosition: (x: number, y: number) => void;
   setLocalZone: (zoneName: string | null, zoneLabel: string | null) => void;
   setPeerZone: (peerId: string, zoneName: string | null) => void;
+  setSelectedMicId: (deviceId: string) => void;
+  setSelectedSpeakerId: (deviceId: string) => void;
+  setSelectedAvatarPresetId: (presetId: string) => void;
+  toggleAudioRadius: () => void;
+  setFloorplan: (floorplan: ParsedFloorplan | null) => void;
+  triggerEmojiBurst: (emoji: string) => void;
+  removeEmojiBurst: (id: string) => void;
   setScreenSharing: (active: boolean, notice?: string | null) => void;
   upsertRemoteScreenShare: (share: RemoteScreenShareState) => void;
   removeRemoteScreenShare: (peerId: string, trackSid?: string) => void;
@@ -95,6 +133,12 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   localZoneName: null,
   localZoneLabel: null,
   peerZones: {},
+  selectedMicId: '',
+  selectedSpeakerId: '',
+  selectedAvatarPresetId: AVATAR_PRESETS[0]?.id ?? 'sky',
+  showAudioRadius: false,
+  floorplan: null,
+  emojiBursts: [],
   isScreenSharing: false,
   screenShareNotice: null,
   remoteScreenShares: {},
@@ -116,6 +160,28 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
       }
       return { peerZones: { ...state.peerZones, [peerId]: zoneName } };
     }),
+  setSelectedMicId: (selectedMicId) => set({ selectedMicId }),
+  setSelectedSpeakerId: (selectedSpeakerId) => set({ selectedSpeakerId }),
+  setSelectedAvatarPresetId: (selectedAvatarPresetId) => set({ selectedAvatarPresetId }),
+  toggleAudioRadius: () => set((state) => ({ showAudioRadius: !state.showAudioRadius })),
+  setFloorplan: (floorplan) => set({ floorplan }),
+  triggerEmojiBurst: (emoji) =>
+    set((state) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const item: EmojiBurstItem = {
+        id,
+        emoji,
+        xOffsetPct: 20 + Math.random() * 60,
+        createdAt: Date.now(),
+      };
+      return {
+        emojiBursts: [...state.emojiBursts.slice(-15), item],
+      };
+    }),
+  removeEmojiBurst: (id) =>
+    set((state) => ({
+      emojiBursts: state.emojiBursts.filter((entry) => entry.id !== id),
+    })),
   setScreenSharing: (isScreenSharing, screenShareNotice = null) =>
     set({ isScreenSharing, screenShareNotice }),
   upsertRemoteScreenShare: (share) =>

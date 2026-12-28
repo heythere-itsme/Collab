@@ -26,6 +26,7 @@ import {
   type AvatarTextureSet,
 } from './AvatarSprite';
 import { InputController } from './InputController';
+import { resolveThemeColor } from '../../config/themeBridge';
 
 /** Spacing between rendered world grid lines (unit: pixels). */
 const GRID_SPACING_PX = 64;
@@ -63,6 +64,8 @@ export class StageManager {
   private app: Application | null = null;
   private gridGraphics: Graphics | null = null;
   private mapLayer: Container | null = null;
+  private debugRadiusGraphics: Graphics | null = null;
+  private showAudioRadius = false;
   private remoteLayer: Container | null = null;
   private readonly remoteAvatars = new Map<string, AvatarSprite>();
   private localAvatar: AvatarSprite | null = null;
@@ -121,6 +124,7 @@ export class StageManager {
         this.avatarX = nextX;
         this.avatarY = nextY;
         this.localAvatar.setTargetPosition(this.avatarX, this.avatarY);
+        this.debugRadiusGraphics?.position.set(this.avatarX, this.avatarY);
         this.onPositionChange?.(this.avatarX, this.avatarY);
       }
     }
@@ -154,13 +158,15 @@ export class StageManager {
     shouldAbort: () => boolean,
     onPositionChange?: PositionListener,
     onZoneChange?: ZoneChangeListener,
+    onFloorplanLoaded?: (floorplan: ParsedFloorplan | null) => void,
   ): Promise<void> {
     this.onPositionChange = onPositionChange ?? null;
     this.onZoneChange = onZoneChange ?? null;
 
+    const bgHex = resolveThemeColor('canvasBg');
     const app = new Application();
     await app.init({
-      background: COLORS.canvasBg.hex,
+      background: bgHex,
       resizeTo: container,
       antialias: true,
       autoDensity: true,
@@ -228,6 +234,18 @@ export class StageManager {
     this.remoteLayer = new Container();
     app.stage.addChild(this.remoteLayer);
 
+    this.debugRadiusGraphics = new Graphics();
+    this.debugRadiusGraphics
+      .circle(0, 0, PHYSICS_CONFIG.maxDistance)
+      .stroke({ color: resolveThemeColor('avatarLocal'), width: 1.5, alpha: 0.45 })
+      .circle(0, 0, PHYSICS_CONFIG.maxDistance)
+      .fill({ color: resolveThemeColor('avatarLocal'), alpha: 0.05 })
+      .circle(0, 0, PHYSICS_CONFIG.refDistance)
+      .stroke({ color: resolveThemeColor('zoneHighlight'), width: 1.5, alpha: 0.7 });
+    this.debugRadiusGraphics.position.set(this.avatarX, this.avatarY);
+    this.debugRadiusGraphics.visible = this.showAudioRadius;
+    app.stage.addChild(this.debugRadiusGraphics);
+
     this.localAvatar = new AvatarSprite({
       isLocal: true,
       textures: localTextures,
@@ -236,6 +254,7 @@ export class StageManager {
     });
     app.stage.addChild(this.localAvatar.view);
 
+    onFloorplanLoaded?.(floorplan);
     this.onPositionChange?.(this.avatarX, this.avatarY);
     const initialZone = spatialAudioEngine.getListenerZone();
     this.lastReportedZone = initialZone;
@@ -266,11 +285,14 @@ export class StageManager {
       return;
     }
 
+    const wallColor = resolveThemeColor('wallFill');
+    const zoneColor = resolveThemeColor('zoneHighlight');
+
     const floorGraphics = new Graphics();
     for (const floor of floorplan.floors) {
       floorGraphics
         .rect(floor.x, floor.y, floor.width, floor.height)
-        .stroke({ color: COLORS.wallFill.hex, width: GRID_LINE_WIDTH_PX, alpha: 0.5 });
+        .stroke({ color: wallColor, width: GRID_LINE_WIDTH_PX, alpha: 0.5 });
     }
     layer.addChild(floorGraphics);
 
@@ -284,9 +306,9 @@ export class StageManager {
       if (flatPoints.length >= 6) {
         zonesGraphics
           .poly(flatPoints, true)
-          .fill({ color: COLORS.zoneHighlight.hex, alpha: ZONE_FILL_ALPHA })
+          .fill({ color: zoneColor, alpha: ZONE_FILL_ALPHA })
           .stroke({
-            color: COLORS.zoneHighlight.hex,
+            color: zoneColor,
             width: ZONE_STROKE_WIDTH_PX,
             alpha: ZONE_STROKE_ALPHA,
           });
@@ -295,7 +317,7 @@ export class StageManager {
       const label = new Text({
         text: zone.label,
         style: {
-          fill: COLORS.zoneHighlight.hex,
+          fill: zoneColor,
           fontSize: 13,
           fontWeight: '600',
         },
@@ -312,13 +334,13 @@ export class StageManager {
     for (const wall of floorplan.walls) {
       wallsGraphics
         .rect(wall.x, wall.y, wall.width, wall.height)
-        .fill({ color: COLORS.wallFill.hex });
+        .fill({ color: wallColor });
     }
     layer.addChild(wallsGraphics);
   }
 
   /**
-   * Redraws the background grid strictly using palette tokens from `colors.config.ts`.
+   * Redraws the background grid strictly using theme-bridged palette tokens.
    */
   private drawGrid(width: number, height: number): void {
     const grid = this.gridGraphics;
@@ -337,7 +359,7 @@ export class StageManager {
     }
 
     grid.stroke({
-      color: COLORS.wallFill.hex,
+      color: resolveThemeColor('wallFill'),
       width: GRID_LINE_WIDTH_PX,
       alpha: GRID_ALPHA,
     });
@@ -381,6 +403,23 @@ export class StageManager {
   }
 
   /**
+   * Shows or hides the spatial audio `refDistance` / `maxDistance` debug rings.
+   */
+  setShowAudioRadius(visible: boolean): void {
+    this.showAudioRadius = visible;
+    if (this.debugRadiusGraphics) {
+      this.debugRadiusGraphics.visible = visible;
+    }
+  }
+
+  /**
+   * Updates the local avatar's tint color from the selected lobby preset.
+   */
+  setLocalAvatarTint(hex: string): void {
+    this.localAvatar?.setTint(hex);
+  }
+
+  /**
    * Tears down listeners, observers, ticker callbacks, zone bindings, and the
    * PixiJS v8 WebGL renderer/context without leaking GPU resources.
    */
@@ -410,6 +449,8 @@ export class StageManager {
     this.remoteAvatars.clear();
     this.remoteLayer = null;
     this.mapLayer = null;
+    this.debugRadiusGraphics?.destroy();
+    this.debugRadiusGraphics = null;
     this.remoteTextures = null;
 
     if (this.localAvatar) {

@@ -1,39 +1,30 @@
 /**
- * @fileoverview Minimal room controls HUD providing Room input, Join/Leave
- * actions, Mute toggle, Screen Share toggle, and listen-only/cancel notices.
+ * @fileoverview Glassmorphic room controls HUD providing Room status, Mute
+ * toggle, Screen Share toggle, Audio Radius debug toggle, Leave button, and
+ * listen-only/cancel notices styled via theme-bridged Tailwind v4 tokens.
  * @module @collab/web/ui/BasicHud
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
+ * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
  */
 
-import type { FormEvent, ReactElement } from 'react';
-import { COLORS } from '../config/colors.config';
+import type { ReactElement } from 'react';
 import { liveKitManager } from '../network/LiveKitManager';
 import { useRoomStore } from '../store/useRoomStore';
 
 /**
- * Floating control bar layered above the PixiJS canvas viewport.
+ * Floating glassmorphic toolbar rendered while connected to a room.
  */
 export function BasicHud(): ReactElement {
   const roomName = useRoomStore((s) => s.roomName);
-  const identity = useRoomStore((s) => s.identity);
-  const displayName = useRoomStore((s) => s.displayName);
-  const connectionStatus = useRoomStore((s) => s.connectionStatus);
   const isMuted = useRoomStore((s) => s.isMuted);
   const listenOnly = useRoomStore((s) => s.listenOnly);
   const isScreenSharing = useRoomStore((s) => s.isScreenSharing);
   const screenShareNotice = useRoomStore((s) => s.screenShareNotice);
+  const showAudioRadius = useRoomStore((s) => s.showAudioRadius);
   const error = useRoomStore((s) => s.error);
   const peerCount = useRoomStore((s) => Object.keys(s.remotePeers).length);
-  const setRoomName = useRoomStore((s) => s.setRoomName);
-
-  const isConnected = connectionStatus === 'connected';
-  const isConnecting = connectionStatus === 'connecting';
-
-  const handleJoin = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    void liveKitManager.join(roomName, identity, displayName);
-  };
+  const toggleAudioRadius = useRoomStore((s) => s.toggleAudioRadius);
 
   const handleToggleMute = (): void => {
     void liveKitManager.toggleMute();
@@ -48,132 +39,66 @@ export function BasicHud(): ReactElement {
   };
 
   return (
-    <div
-      style={{
-        position: 'absolute',
-        top: '0.75rem',
-        right: '0.75rem',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'flex-end',
-        gap: '0.5rem',
-        zIndex: 10,
-      }}
-    >
-      <form
-        onSubmit={handleJoin}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.5rem',
-          padding: '0.5rem 0.75rem',
-          borderRadius: '0.5rem',
-          backgroundColor: 'rgba(15, 23, 42, 0.88)',
-          border: `1px solid ${COLORS.wallFill.hex}`,
-          color: '#f8fafc',
-          fontSize: '0.8rem',
-        }}
-      >
-        <input
-          type="text"
-          value={roomName}
-          onChange={(e) => setRoomName(e.target.value)}
-          placeholder="Room name"
-          aria-label="Room name"
-          disabled={isConnected || isConnecting}
-          style={{
-            width: '9rem',
-            padding: '0.3rem 0.5rem',
-            borderRadius: '0.35rem',
-            border: `1px solid ${COLORS.wallFill.hex}`,
-            backgroundColor: COLORS.canvasBg.hex,
-            color: '#f8fafc',
-            fontSize: '0.8rem',
-          }}
-        />
+    <div className="fixed top-3 right-3 z-20 flex flex-col items-end gap-2">
+      <div className="flex items-center gap-2 rounded-xl border border-wall-fill/80 bg-canvas-bg/80 px-3 py-2 text-xs text-slate-100 shadow-xl backdrop-blur-md">
+        <span className="font-semibold text-avatar-local">{roomName}</span>
+        <span className="text-avatar-remote">
+          {peerCount} {peerCount === 1 ? 'peer' : 'peers'}
+        </span>
 
-        {!isConnected ? (
-          <button
-            type="submit"
-            disabled={isConnecting || roomName.trim().length === 0}
-            style={{
-              padding: '0.3rem 0.7rem',
-              borderRadius: '0.35rem',
-              border: 'none',
-              backgroundColor: COLORS.avatarLocal.hex,
-              color: COLORS.canvasBg.hex,
-              fontWeight: 600,
-              cursor: isConnecting ? 'wait' : 'pointer',
-            }}
-          >
-            {isConnecting ? 'Joining...' : 'Join'}
-          </button>
-        ) : (
-          <>
-            <span style={{ color: COLORS.avatarRemote.hex }}>
-              {peerCount} {peerCount === 1 ? 'peer' : 'peers'}
-            </span>
-            <button
-              type="button"
-              onClick={handleToggleMute}
-              disabled={listenOnly}
-              style={{
-                padding: '0.3rem 0.7rem',
-                borderRadius: '0.35rem',
-                border: `1px solid ${COLORS.wallFill.hex}`,
-                backgroundColor: isMuted ? COLORS.wallFill.hex : COLORS.zoneHighlight.hex,
-                color: '#f8fafc',
-                fontWeight: 600,
-                cursor: listenOnly ? 'not-allowed' : 'pointer',
-                opacity: listenOnly ? 0.6 : 1,
-              }}
-            >
-              {listenOnly ? 'Listen-only' : isMuted ? 'Unmute' : 'Mute'}
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleScreenShare}
-              style={{
-                padding: '0.3rem 0.7rem',
-                borderRadius: '0.35rem',
-                border: `1px solid ${COLORS.wallFill.hex}`,
-                backgroundColor: isScreenSharing ? COLORS.zoneHighlight.hex : 'transparent',
-                color: '#f8fafc',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              {isScreenSharing ? 'Stop Share' : 'Share Screen'}
-            </button>
-            <button
-              type="button"
-              onClick={handleLeave}
-              style={{
-                padding: '0.3rem 0.7rem',
-                borderRadius: '0.35rem',
-                border: `1px solid ${COLORS.wallFill.hex}`,
-                backgroundColor: 'transparent',
-                color: '#f8fafc',
-                cursor: 'pointer',
-              }}
-            >
-              Leave
-            </button>
-          </>
-        )}
-      </form>
+        <button
+          type="button"
+          onClick={toggleAudioRadius}
+          aria-pressed={showAudioRadius}
+          className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+            showAudioRadius
+              ? 'border-zone-highlight bg-zone-highlight/20 text-zone-highlight'
+              : 'border-wall-fill text-slate-300 hover:bg-wall-fill/50'
+          }`}
+        >
+          Audio Radius
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleMute}
+          disabled={listenOnly}
+          className={`rounded-lg border border-wall-fill px-2.5 py-1 font-semibold text-white transition ${
+            listenOnly
+              ? 'cursor-not-allowed bg-wall-fill/50 opacity-60'
+              : isMuted
+                ? 'bg-wall-fill hover:bg-slate-600'
+                : 'bg-zone-highlight text-canvas-bg hover:brightness-110'
+          }`}
+        >
+          {listenOnly ? 'Listen-only' : isMuted ? 'Unmute' : 'Mute'}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleScreenShare}
+          className={`rounded-lg border border-wall-fill px-2.5 py-1 font-semibold transition ${
+            isScreenSharing
+              ? 'bg-zone-highlight text-canvas-bg hover:brightness-110'
+              : 'text-slate-100 hover:bg-wall-fill/50'
+          }`}
+        >
+          {isScreenSharing ? 'Stop Share' : 'Share Screen'}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleLeave}
+          className="rounded-lg border border-wall-fill px-2.5 py-1 text-slate-200 transition hover:bg-wall-fill/50"
+        >
+          Leave
+        </button>
+      </div>
 
       {listenOnly && (
         <div
           role="status"
-          style={{
-            padding: '0.35rem 0.65rem',
-            borderRadius: '0.4rem',
-            backgroundColor: 'rgba(15, 23, 42, 0.9)',
-            border: `1px solid ${COLORS.zoneHighlight.hex}`,
-            color: COLORS.zoneHighlight.hex,
-            fontSize: '0.75rem',
-          }}
+          className="rounded-lg border border-zone-highlight/70 bg-canvas-bg/90 px-3 py-1 text-[11px] text-zone-highlight backdrop-blur-md"
         >
           Microphone permission denied — joined in listen-only mode.
         </div>
@@ -182,14 +107,7 @@ export function BasicHud(): ReactElement {
       {screenShareNotice && (
         <div
           role="status"
-          style={{
-            padding: '0.35rem 0.65rem',
-            borderRadius: '0.4rem',
-            backgroundColor: 'rgba(15, 23, 42, 0.9)',
-            border: `1px solid ${COLORS.avatarLocal.hex}`,
-            color: COLORS.avatarLocal.hex,
-            fontSize: '0.75rem',
-          }}
+          className="rounded-lg border border-avatar-local/70 bg-canvas-bg/90 px-3 py-1 text-[11px] text-avatar-local backdrop-blur-md"
         >
           {screenShareNotice}
         </div>
@@ -198,14 +116,7 @@ export function BasicHud(): ReactElement {
       {error && (
         <div
           role="alert"
-          style={{
-            padding: '0.35rem 0.65rem',
-            borderRadius: '0.4rem',
-            backgroundColor: 'rgba(127, 29, 29, 0.9)',
-            color: '#fecaca',
-            fontSize: '0.75rem',
-            maxWidth: '22rem',
-          }}
+          className="max-w-xs rounded-lg border border-red-900/70 bg-red-950/90 px-3 py-1 text-[11px] text-red-200"
         >
           {error}
         </div>

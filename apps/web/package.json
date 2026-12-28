@@ -12,6 +12,7 @@
   "dependencies": {
     "@collab/shared": "workspace:*",
     "livekit-client": "2.26.3",
+    "motion": "^12.0.0",
     "pixi.js": "8.23.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

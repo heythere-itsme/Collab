@@ -15,7 +15,7 @@ import { PHYSICS_CONFIG } from '../config/physics.config';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
 import { StageManager } from '../engine/canvas/StageManager';
 import { socketClient } from '../network/SocketClient';
-import { useRoomStore } from '../store/useRoomStore';
+import { AVATAR_PRESETS, useRoomStore } from '../store/useRoomStore';
 
 interface AvatarReadout {
   readonly x: number;
@@ -31,6 +31,11 @@ export function CanvasViewport(): ReactElement {
   const [position, setPosition] = useState<AvatarReadout>({ x: 0, y: 0 });
   const [zoneLabel, setZoneLabel] = useState<string | null>(null);
   const remotePeers = useRoomStore((s) => s.remotePeers);
+  const showAudioRadius = useRoomStore((s) => s.showAudioRadius);
+  const selectedAvatarPresetId = useRoomStore((s) => s.selectedAvatarPresetId);
+  const avatarPresetsHex =
+    AVATAR_PRESETS.find((preset) => preset.id === selectedAvatarPresetId)?.colorHex ??
+    COLORS.avatarLocal.hex;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -64,6 +69,11 @@ export function CanvasViewport(): ReactElement {
           setZoneLabel(label);
         }
       },
+      (floorplan) => {
+        if (!aborted) {
+          useRoomStore.getState().setFloorplan(floorplan);
+        }
+      },
     );
 
     return () => {
@@ -76,6 +86,14 @@ export function CanvasViewport(): ReactElement {
   useEffect(() => {
     stageRef.current?.syncRemotePeers(remotePeers);
   }, [remotePeers]);
+
+  useEffect(() => {
+    stageRef.current?.setShowAudioRadius(showAudioRadius);
+  }, [showAudioRadius]);
+
+  useEffect(() => {
+    stageRef.current?.setLocalAvatarTint(avatarPresetsHex);
+  }, [avatarPresetsHex]);
 
   return (
     <div

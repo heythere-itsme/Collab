@@ -200,6 +200,22 @@ export class AvatarSprite {
   }
 
   /**
+   * Updates the avatar tint color live (e.g. when selecting a preset in the lobby).
+   */
+  setTint(hex: string): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (this.animatedSprite) {
+      this.animatedSprite.tint = hex;
+    }
+    if (this.fallbackCircle) {
+      this.fallbackCircle.clear();
+      this.fallbackCircle.circle(0, 0, PHYSICS_CONFIG.avatarRadius).fill({ color: hex });
+    }
+  }
+
+  /**
    * Returns the avatar's currently rendered X position (unit: pixels).
    */
   get x(): number {

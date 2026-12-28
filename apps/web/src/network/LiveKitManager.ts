@@ -181,6 +181,12 @@ export class LiveKitManager {
 
       // Attempt local microphone publish; fall back to listen-only if denied.
       try {
+        if (store.selectedMicId) {
+          await room.switchActiveDevice('audioinput', store.selectedMicId);
+        }
+        if (store.selectedSpeakerId) {
+          await spatialAudioEngine.setSinkId(store.selectedSpeakerId).catch(() => false);
+        }
         await room.localParticipant.setMicrophoneEnabled(true);
         store.setMuted(false);
         store.setListenOnly(false);

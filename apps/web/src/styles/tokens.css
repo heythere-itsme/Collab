@@ -1,11 +1,20 @@
 /**
- * @fileoverview Tailwind CSS v4 entry and CSS custom property definitions
- * matching `colors.config.ts`.
+ * @fileoverview Tailwind CSS v4 `@theme` binding and CSS custom property
+ * defaults synchronized with `colors.config.ts` via `themeBridge.ts`.
  * @see Step 1.1 — Monorepo scaffold, typed configs, and shared schemas
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
+ * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
  */
 
 @import "tailwindcss";
+
+@theme {
+  --color-canvas-bg: #0f172a;
+  --color-avatar-local: #38bdf8;
+  --color-avatar-remote: #a78bfa;
+  --color-wall-fill: #334155;
+  --color-zone-highlight: #22c55e;
+}
 
 :root {
   --color-canvas-bg: #0f172a;

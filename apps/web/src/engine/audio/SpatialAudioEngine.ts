@@ -7,6 +7,8 @@
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
  * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
  * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
+ * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
+ * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
  */
 
 import { PHYSICS_CONFIG } from '../../config/physics.config';
@@ -303,6 +305,24 @@ export class SpatialAudioEngine {
     this.detachPeerTrack(peerId);
     this.peerPositions.delete(peerId);
     this.zoneManager?.removeEntity(peerId);
+  }
+
+  /**
+   * Routes output to a specific speaker device when supported by the browser's
+   * `AudioContext.setSinkId` implementation. Safely no-ops otherwise.
+   */
+  async setSinkId(deviceId: string): Promise<boolean> {
+    if (!deviceId) {
+      return false;
+    }
+    const ctx = this.ensureContext() as AudioContext & {
+      setSinkId?: (sinkId: string) => Promise<void>;
+    };
+    if (typeof ctx.setSinkId !== 'function') {
+      return false;
+    }
+    await ctx.setSinkId(deviceId);
+    return true;
   }
 
   /**
