@@ -1,16 +1,20 @@
 /**
- * @fileoverview Zustand 5 store managing collaborative room connection state,
- * microphone status, listen-only fallback, and remote peer avatar coordinates
- * with monotonic sequence-number filtering.
+ * @fileoverview Zustand 5 store managing room connection state, multi-room
+ * zone/seat state (F1.1), invite-only private room ACLs (F1.2), multi-channel
+ * tagged chat & unread/mention counters (F1.3), deep-link invite errors (F1.4),
+ * and Discord-style video call states (F1.5).
  * @module @collab/web/store/useRoomStore
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
- * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
- * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
- * @see Step 3.2 — AudioContext autoplay recovery, ICE restarts, and ghost cleanup
+ * @see F1.1–F1.5 — Milestone v1.2 features expansion
  */
 
-import type { ChatMessage } from '@collab/shared';
-import type { RemoteVideoTrack } from 'livekit-client';
+import type {
+  ChatChannel,
+  ChatMessage,
+  PrivateRoomState,
+  VideoLayoutMode,
+} from '@collab/shared';
+import type { LocalVideoTrack, RemoteVideoTrack } from 'livekit-client';
 import { create } from 'zustand';
 import { COLORS } from '../config/colors.config';
 import type { ParsedFloorplan } from '../engine/physics/TiledMapParser';
@@ -37,17 +41,6 @@ export interface EmojiBurstItem {
   readonly createdAt: number;
 }
 
-/** Maximum retained proximity chat messages in client memory. */
-const MAX_CHAT_HISTORY = 100;
-
-/** Active remote screen-share video track metadata. */
-export interface RemoteScreenShareState {
-  readonly peerId: string;
-  readonly displayName: string;
-  readonly trackSid: string;
-  readonly track: RemoteVideoTrack;
-}
-
 /** Connection lifecycle states for the collaborative room session. */
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 
@@ -57,9 +50,37 @@ export interface RemotePeerState {
   readonly displayName: string;
   readonly x: number;
   readonly y: number;
+  readonly seatId?: string | null;
   readonly lastSeq: number;
   readonly lastTs: number;
 }
+
+/** Active remote screen-share video track metadata. */
+export interface RemoteScreenShareState {
+  readonly peerId: string;
+  readonly displayName: string;
+  readonly trackSid: string;
+  readonly track: RemoteVideoTrack;
+}
+
+/** Active camera video track metadata (local or remote). */
+export interface CameraTrackState {
+  readonly peerId: string;
+  readonly displayName: string;
+  readonly trackSid: string;
+  readonly isLocal: boolean;
+  readonly track: RemoteVideoTrack | LocalVideoTrack;
+  readonly quality: 'excellent' | 'good' | 'poor' | 'unknown';
+}
+
+const MAX_CHAT_HISTORY = 200;
+
+const EMPTY_CHANNEL_COUNTS: Record<ChatChannel, number> = {
+  global: 0,
+  proximity: 0,
+  private_room: 0,
+  announcements: 0,
+};
 
 /** Public state and actions exposed by `useRoomStore`. */
 export interface RoomStoreState {
@@ -75,21 +96,51 @@ export interface RoomStoreState {
   localPosition: { readonly x: number; readonly y: number };
   localZoneName: string | null;
   localZoneLabel: string | null;
+  seatedSeatId: string | null;
   peerZones: Record<string, string | null>;
   selectedMicId: string;
   selectedSpeakerId: string;
+  selectedCameraId: string;
   selectedAvatarPresetId: string;
   showAudioRadius: boolean;
   showTelemetry: boolean;
   floorplan: ParsedFloorplan | null;
   emojiBursts: readonly EmojiBurstItem[];
+
+  // F1.2 Private rooms
+  privateRooms: Record<string, PrivateRoomState>;
+  privateRoomNotice: string | null;
+
+  // F1.3 Chat hub
+  chatChannel: ChatChannel;
+  chatDrawerOpen: boolean;
+  chatMessages: readonly ChatMessage[];
+  chatError: string | null;
+  unreadCounts: Record<ChatChannel, number>;
+  mentionCounts: Record<ChatChannel, number>;
+  unreadMessageIds: Record<string, ChatChannel>;
+  mentionChimeEnabled: boolean;
+
+  // F1.4 Share & deep links
+  inviteBannerError: string | null;
+  deepLinkSpawn: { readonly x: number; readonly y: number } | null;
+
+  // F1.5 Screen share & Discord video rooms
   isScreenSharing: boolean;
   screenShareNotice: string | null;
   remoteScreenShares: Record<string, RemoteScreenShareState>;
-  chatMessages: readonly ChatMessage[];
-  chatError: string | null;
+  activeVideoZoneId: string | null;
+  videoCallMinimized: boolean;
+  videoLayoutMode: VideoLayoutMode;
+  isDeafened: boolean;
+  isCameraEnabled: boolean;
+  cameraDenied: boolean;
+  activeSpeakers: readonly string[];
+  peerVolumes: Record<string, number>;
+  cameraTracks: Record<string, CameraTrackState>;
   remotePeers: Record<string, RemotePeerState>;
 
+  // Actions
   setRoomName: (roomName: string) => void;
   setDisplayName: (displayName: string) => void;
   setConnectionStatus: (status: ConnectionStatus, error?: string | null) => void;
@@ -99,25 +150,57 @@ export interface RoomStoreState {
   setDemoMode: (isDemoMode: boolean) => void;
   setLocalPosition: (x: number, y: number) => void;
   setLocalZone: (zoneName: string | null, zoneLabel: string | null) => void;
+  setSeatedSeatId: (seatId: string | null) => void;
   setPeerZone: (peerId: string, zoneName: string | null) => void;
   setSelectedMicId: (deviceId: string) => void;
   setSelectedSpeakerId: (deviceId: string) => void;
+  setSelectedCameraId: (deviceId: string) => void;
   setSelectedAvatarPresetId: (presetId: string) => void;
   toggleAudioRadius: () => void;
   toggleTelemetry: () => void;
   setFloorplan: (floorplan: ParsedFloorplan | null) => void;
   triggerEmojiBurst: (emoji: string) => void;
   removeEmojiBurst: (id: string) => void;
+
+  setPrivateRoomState: (state: PrivateRoomState) => void;
+  setPrivateRoomNotice: (notice: string | null) => void;
+
+  setChatChannel: (channel: ChatChannel) => void;
+  setChatDrawerOpen: (open: boolean) => void;
+  appendChatMessage: (message: ChatMessage) => void;
+  mergeChatHistory: (messages: readonly ChatMessage[]) => void;
+  setMessagePinned: (messageId: string, pinned: boolean) => void;
+  setChatError: (error: string | null) => void;
+  toggleMentionChime: () => void;
+
+  setInviteBannerError: (error: string | null) => void;
+  setDeepLinkSpawn: (spawn: { readonly x: number; readonly y: number } | null) => void;
+
   setScreenSharing: (active: boolean, notice?: string | null) => void;
   upsertRemoteScreenShare: (share: RemoteScreenShareState) => void;
   removeRemoteScreenShare: (peerId: string, trackSid?: string) => void;
-  appendChatMessage: (message: ChatMessage) => void;
-  setChatError: (error: string | null) => void;
-  upsertRemotePeer: (peer: Omit<RemotePeerState, 'lastSeq' | 'lastTs'> & { lastSeq?: number; lastTs?: number }) => void;
+
+  setActiveVideoZoneId: (zoneId: string | null) => void;
+  setVideoCallMinimized: (minimized: boolean) => void;
+  setVideoLayoutMode: (mode: VideoLayoutMode) => void;
+  setDeafened: (deafened: boolean) => void;
+  setCameraState: (enabled: boolean, denied?: boolean) => void;
+  setActiveSpeakers: (speakerIds: readonly string[]) => void;
+  setPeerVolume: (peerId: string, volume: number) => void;
+  upsertCameraTrack: (track: CameraTrackState) => void;
+  removeCameraTrack: (peerId: string, trackSid?: string) => void;
+
+  upsertRemotePeer: (
+    peer: Omit<RemotePeerState, 'lastSeq' | 'lastTs'> & { lastSeq?: number; lastTs?: number },
+  ) => void;
   replaceRemotePeers: (
-    peers: readonly (Omit<RemotePeerState, 'lastSeq' | 'lastTs'> & { lastSeq?: number; lastTs?: number })[],
+    peers: readonly (Omit<RemotePeerState, 'lastSeq' | 'lastTs'> & {
+      lastSeq?: number;
+      lastTs?: number;
+    })[],
   ) => string[];
   applyRemotePosition: (userId: string, x: number, y: number, seq: number, ts: number) => boolean;
+  setPeerSeat: (userId: string, seatId: string | null) => void;
   removeRemotePeer: (userId: string) => void;
   resetSession: () => void;
 }
@@ -127,10 +210,6 @@ function generateDefaultIdentity(): string {
   return `peer-${suffix}`;
 }
 
-/**
- * Global room store consumed by both React HUD components and non-React
- * canvas/network managers via `useRoomStore.getState()`.
- */
 export const useRoomStore = create<RoomStoreState>((set, get) => ({
   roomName: 'lobby-1',
   identity: generateDefaultIdentity(),
@@ -141,22 +220,47 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   audioBlocked: false,
   isDemoMode: false,
   error: null,
-  localPosition: { x: 0, y: 0 },
+  localPosition: { x: 1280, y: 896 },
   localZoneName: null,
   localZoneLabel: null,
+  seatedSeatId: null,
   peerZones: {},
   selectedMicId: '',
   selectedSpeakerId: '',
+  selectedCameraId: '',
   selectedAvatarPresetId: AVATAR_PRESETS[0]?.id ?? 'sky',
   showAudioRadius: false,
   showTelemetry: false,
   floorplan: null,
   emojiBursts: [],
+
+  privateRooms: {},
+  privateRoomNotice: null,
+
+  chatChannel: 'global',
+  chatDrawerOpen: false,
+  chatMessages: [],
+  chatError: null,
+  unreadCounts: { ...EMPTY_CHANNEL_COUNTS },
+  mentionCounts: { ...EMPTY_CHANNEL_COUNTS },
+  unreadMessageIds: {},
+  mentionChimeEnabled: true,
+
+  inviteBannerError: null,
+  deepLinkSpawn: null,
+
   isScreenSharing: false,
   screenShareNotice: null,
   remoteScreenShares: {},
-  chatMessages: [],
-  chatError: null,
+  activeVideoZoneId: null,
+  videoCallMinimized: false,
+  videoLayoutMode: 'grid',
+  isDeafened: false,
+  isCameraEnabled: false,
+  cameraDenied: false,
+  activeSpeakers: [],
+  peerVolumes: {},
+  cameraTracks: {},
   remotePeers: {},
 
   setRoomName: (roomName) => set({ roomName }),
@@ -168,6 +272,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   setDemoMode: (isDemoMode) => set({ isDemoMode }),
   setLocalPosition: (x, y) => set({ localPosition: { x, y } }),
   setLocalZone: (localZoneName, localZoneLabel) => set({ localZoneName, localZoneLabel }),
+  setSeatedSeatId: (seatedSeatId) => set({ seatedSeatId }),
   setPeerZone: (peerId, zoneName) =>
     set((state) => {
       if (state.peerZones[peerId] === zoneName) {
@@ -177,6 +282,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
     }),
   setSelectedMicId: (selectedMicId) => set({ selectedMicId }),
   setSelectedSpeakerId: (selectedSpeakerId) => set({ selectedSpeakerId }),
+  setSelectedCameraId: (selectedCameraId) => set({ selectedCameraId }),
   setSelectedAvatarPresetId: (selectedAvatarPresetId) => set({ selectedAvatarPresetId }),
   toggleAudioRadius: () => set((state) => ({ showAudioRadius: !state.showAudioRadius })),
   toggleTelemetry: () => set((state) => ({ showTelemetry: !state.showTelemetry })),
@@ -190,14 +296,115 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
         xOffsetPct: 20 + Math.random() * 60,
         createdAt: Date.now(),
       };
-      return {
-        emojiBursts: [...state.emojiBursts.slice(-15), item],
-      };
+      return { emojiBursts: [...state.emojiBursts.slice(-15), item] };
     }),
   removeEmojiBurst: (id) =>
     set((state) => ({
       emojiBursts: state.emojiBursts.filter((entry) => entry.id !== id),
     })),
+
+  setPrivateRoomState: (roomState) =>
+    set((state) => ({
+      privateRooms: {
+        ...state.privateRooms,
+        [roomState.zoneId]: roomState,
+      },
+    })),
+  setPrivateRoomNotice: (privateRoomNotice) => set({ privateRoomNotice }),
+
+  setChatChannel: (chatChannel) =>
+    set((state) => {
+      const nextUnreadIds: Record<string, ChatChannel> = {};
+      for (const [id, ch] of Object.entries(state.unreadMessageIds)) {
+        if (ch !== chatChannel) nextUnreadIds[id] = ch;
+      }
+      return {
+        chatChannel,
+        unreadCounts: { ...state.unreadCounts, [chatChannel]: 0 },
+        mentionCounts: { ...state.mentionCounts, [chatChannel]: 0 },
+        unreadMessageIds: nextUnreadIds,
+      };
+    }),
+  setChatDrawerOpen: (chatDrawerOpen) =>
+    set((state) => {
+      if (!chatDrawerOpen) {
+        return { chatDrawerOpen };
+      }
+      const nextUnreadIds: Record<string, ChatChannel> = {};
+      for (const [id, ch] of Object.entries(state.unreadMessageIds)) {
+        if (ch !== state.chatChannel) nextUnreadIds[id] = ch;
+      }
+      return {
+        chatDrawerOpen,
+        unreadCounts: { ...state.unreadCounts, [state.chatChannel]: 0 },
+        mentionCounts: { ...state.mentionCounts, [state.chatChannel]: 0 },
+        unreadMessageIds: nextUnreadIds,
+      };
+    }),
+  appendChatMessage: (message) =>
+    set((state) => {
+      if (state.chatMessages.some((entry) => entry.id === message.id)) {
+        return state;
+      }
+      const next = [...state.chatMessages, message];
+      const channel = message.channel ?? 'proximity';
+      const isActiveView = state.chatDrawerOpen && state.chatChannel === channel;
+      const isSelf = message.senderId === state.identity;
+
+      const lowerId = state.identity.toLowerCase();
+      const lowerName = state.displayName.toLowerCase();
+      const mentionedMe =
+        !isSelf &&
+        (message.mentionAll === true ||
+          (message.mentions ?? []).some(
+            (m) => m.toLowerCase() === lowerId || m.toLowerCase() === lowerName,
+          ));
+
+      const nextUnreadIds =
+        isActiveView || isSelf
+          ? state.unreadMessageIds
+          : { ...state.unreadMessageIds, [message.id]: channel };
+
+      return {
+        chatMessages: next.length > MAX_CHAT_HISTORY ? next.slice(-MAX_CHAT_HISTORY) : next,
+        chatError: null,
+        unreadCounts:
+          isActiveView || isSelf
+            ? state.unreadCounts
+            : { ...state.unreadCounts, [channel]: state.unreadCounts[channel] + 1 },
+        mentionCounts:
+          isActiveView || !mentionedMe
+            ? state.mentionCounts
+            : { ...state.mentionCounts, [channel]: state.mentionCounts[channel] + 1 },
+        unreadMessageIds: nextUnreadIds,
+      };
+    }),
+  mergeChatHistory: (messages) =>
+    set((state) => {
+      const seen = new Set(state.chatMessages.map((m) => m.id));
+      const merged = [...state.chatMessages];
+      for (const msg of messages) {
+        if (!seen.has(msg.id)) {
+          seen.add(msg.id);
+          merged.push(msg);
+        }
+      }
+      merged.sort((a, b) => a.sentAt - b.sentAt);
+      return {
+        chatMessages: merged.length > MAX_CHAT_HISTORY ? merged.slice(-MAX_CHAT_HISTORY) : merged,
+      };
+    }),
+  setMessagePinned: (messageId, pinned) =>
+    set((state) => ({
+      chatMessages: state.chatMessages.map((m) => (m.id === messageId ? { ...m, pinned } : m)),
+    })),
+  setChatError: (chatError) => set({ chatError }),
+  toggleMentionChime: () =>
+    set((state) => ({ mentionChimeEnabled: !state.mentionChimeEnabled })),
+
+  setInviteBannerError: (inviteBannerError) => set({ inviteBannerError }),
+  setDeepLinkSpawn: (deepLinkSpawn) => set({ deepLinkSpawn }),
+
   setScreenSharing: (isScreenSharing, screenShareNotice = null) =>
     set({ isScreenSharing, screenShareNotice }),
   upsertRemoteScreenShare: (share) =>
@@ -215,28 +422,40 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   removeRemoteScreenShare: (peerId, trackSid) =>
     set((state) => {
       const existing = state.remoteScreenShares[peerId];
-      if (!existing) {
-        return state;
-      }
-      if (trackSid !== undefined && existing.trackSid !== trackSid) {
+      if (!existing || (trackSid !== undefined && existing.trackSid !== trackSid)) {
         return state;
       }
       const next = { ...state.remoteScreenShares };
       delete next[peerId];
       return { remoteScreenShares: next };
     }),
-  appendChatMessage: (message) =>
+
+  setActiveVideoZoneId: (activeVideoZoneId) =>
+    set({ activeVideoZoneId, videoCallMinimized: false }),
+  setVideoCallMinimized: (videoCallMinimized) => set({ videoCallMinimized }),
+  setVideoLayoutMode: (videoLayoutMode) => set({ videoLayoutMode }),
+  setDeafened: (isDeafened) => set({ isDeafened }),
+  setCameraState: (isCameraEnabled, cameraDenied = false) =>
+    set({ isCameraEnabled, cameraDenied }),
+  setActiveSpeakers: (activeSpeakers) => set({ activeSpeakers }),
+  setPeerVolume: (peerId, volume) =>
+    set((state) => ({
+      peerVolumes: { ...state.peerVolumes, [peerId]: Math.min(2, Math.max(0, volume)) },
+    })),
+  upsertCameraTrack: (track) =>
+    set((state) => ({
+      cameraTracks: { ...state.cameraTracks, [track.peerId]: track },
+    })),
+  removeCameraTrack: (peerId, trackSid) =>
     set((state) => {
-      if (state.chatMessages.some((entry) => entry.id === message.id)) {
+      const existing = state.cameraTracks[peerId];
+      if (!existing || (trackSid !== undefined && existing.trackSid !== trackSid)) {
         return state;
       }
-      const next = [...state.chatMessages, message];
-      return {
-        chatMessages: next.length > MAX_CHAT_HISTORY ? next.slice(-MAX_CHAT_HISTORY) : next,
-        chatError: null,
-      };
+      const next = { ...state.cameraTracks };
+      delete next[peerId];
+      return { cameraTracks: next };
     }),
-  setChatError: (chatError) => set({ chatError }),
 
   upsertRemotePeer: (peer) =>
     set((state) => {
@@ -252,6 +471,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
             displayName: peer.displayName,
             x: existing ? existing.x : peer.x,
             y: existing ? existing.y : peer.y,
+            seatId: existing?.seatId ?? peer.seatId ?? null,
             lastSeq: existing ? existing.lastSeq : (peer.lastSeq ?? -1),
             lastTs: existing ? existing.lastTs : (peer.lastTs ?? Date.now()),
           },
@@ -277,6 +497,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
         displayName: peer.displayName,
         x: existing && existing.lastSeq >= 0 ? existing.x : peer.x,
         y: existing && existing.lastSeq >= 0 ? existing.y : peer.y,
+        seatId: existing?.seatId ?? peer.seatId ?? null,
         lastSeq: existing ? existing.lastSeq : (peer.lastSeq ?? -1),
         lastTs: existing ? existing.lastTs : (peer.lastTs ?? Date.now()),
       };
@@ -312,9 +533,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
 
     const existing = state.remotePeers[userId];
     // WHY: Over lossy/unreliable WebRTC DataChannels, packets can arrive out of
-    // order. Dropping any update whose `seq` is not strictly newer than the
-    // last applied sequence number guarantees monotonic state progression and
-    // prevents avatars from snapping backwards to stale positions.
+    // order. Dropping stale sequence numbers prevents backward avatar snaps.
     if (existing && seq <= existing.lastSeq) {
       return false;
     }
@@ -327,6 +546,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
           displayName: existing?.displayName ?? userId,
           x,
           y,
+          seatId: existing?.seatId ?? null,
           lastSeq: seq,
           lastTs: ts,
         },
@@ -335,24 +555,33 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
     return true;
   },
 
+  setPeerSeat: (userId, seatId) =>
+    set((state) => {
+      const existing = state.remotePeers[userId];
+      if (!existing) return state;
+      return {
+        remotePeers: {
+          ...state.remotePeers,
+          [userId]: { ...existing, seatId },
+        },
+      };
+    }),
+
   removeRemotePeer: (userId) =>
     set((state) => {
-      const hasPeer = userId in state.remotePeers;
-      const hasZone = userId in state.peerZones;
-      const hasShare = userId in state.remoteScreenShares;
-      if (!hasPeer && !hasZone && !hasShare) {
-        return state;
-      }
       const nextPeers = { ...state.remotePeers };
       delete nextPeers[userId];
       const nextZones = { ...state.peerZones };
       delete nextZones[userId];
       const nextShares = { ...state.remoteScreenShares };
       delete nextShares[userId];
+      const nextCameras = { ...state.cameraTracks };
+      delete nextCameras[userId];
       return {
         remotePeers: nextPeers,
         peerZones: nextZones,
         remoteScreenShares: nextShares,
+        cameraTracks: nextCameras,
       };
     }),
 
@@ -364,12 +593,25 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
       audioBlocked: false,
       isDemoMode: false,
       error: null,
+      seatedSeatId: null,
+      privateRooms: {},
+      privateRoomNotice: null,
       isScreenSharing: false,
       screenShareNotice: null,
       remoteScreenShares: {},
+      activeVideoZoneId: null,
+      videoCallMinimized: false,
+      isDeafened: false,
+      isCameraEnabled: false,
+      cameraDenied: false,
+      activeSpeakers: [],
+      cameraTracks: {},
       peerZones: {},
       chatMessages: [],
       chatError: null,
+      unreadCounts: { ...EMPTY_CHANNEL_COUNTS },
+      mentionCounts: { ...EMPTY_CHANNEL_COUNTS },
+      unreadMessageIds: {},
       remotePeers: {},
     }),
 }));

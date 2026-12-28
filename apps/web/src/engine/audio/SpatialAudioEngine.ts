@@ -11,6 +11,7 @@
  * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
  * @see Step 3.2 — AudioContext autoplay recovery, ICE restarts, and ghost cleanup
  * @see Step 4.2 — Safari/Firefox PannerNode quirks and WAI-ARIA keyboard navigation
+ * @see F1.5 — Video-call spatial bypass, deafen, and per-peer volume sliders
  */
 
 /** Extended AudioContext state including iOS Safari's non-standard `'interrupted'`. */
@@ -196,6 +197,9 @@ export class SpatialAudioEngine {
   private listenerPosition: WorldPoint2D = { x: 0, y: 0 };
   private listenerZone: string | null = null;
   private masterGain = 1;
+  private deafened = false;
+  private readonly peerVolumes = new Map<string, number>();
+  private readonly videoCallPeerIds = new Set<string>();
 
   constructor(options: SpatialAudioEngineOptions = {}) {
     this.createAudioContext = options.createAudioContext ?? defaultCreateAudioContext;
@@ -270,6 +274,15 @@ export class SpatialAudioEngine {
    */
   setOcclusionWalls(walls: readonly WorldRect[] | null): void {
     this.occlusionWalls = walls ?? [];
+    // Keep bypassed video-call peer panners locked at listener origin so moving
+    // around the minimap during a call never pans their voices off-center.
+    for (const peerId of this.videoCallPeerIds) {
+      const graph = this.peers.get(peerId);
+      if (graph) {
+        graph.setSpatialBypass(true, this.listenerPosition);
+      }
+    }
+
     this.applyAllPeerAudioStates();
   }
 
@@ -290,6 +303,15 @@ export class SpatialAudioEngine {
     } else {
       this.listenerZone = null;
     }
+    // Keep bypassed video-call peer panners locked at listener origin so moving
+    // around the minimap during a call never pans their voices off-center.
+    for (const peerId of this.videoCallPeerIds) {
+      const graph = this.peers.get(peerId);
+      if (graph) {
+        graph.setSpatialBypass(true, this.listenerPosition);
+      }
+    }
+
     this.applyAllPeerAudioStates();
   }
 
@@ -339,6 +361,50 @@ export class SpatialAudioEngine {
   }
 
   /**
+   * Enables or disables global deafening (mutes all incoming room audio smoothly).
+   */
+  setDeafened(deafened: boolean): void {
+    this.deafened = deafened;
+    this.applyAllPeerAudioStates();
+  }
+
+  /**
+   * Sets an individual peer's output volume multiplier (`0..2`) for the video-call
+   * per-peer volume slider.
+   */
+  setPeerVolume(peerId: string, volume: number): void {
+    const clamped = Math.min(2, Math.max(0, volume));
+    this.peerVolumes.set(peerId, clamped);
+    const graph = this.peers.get(peerId);
+    if (!graph) return;
+    const pos = this.peerPositions.get(peerId) ?? { x: 0, y: 0 };
+    graph.setGain(this.computePeerAudioState(peerId, pos).targetGain);
+  }
+
+  /**
+   * Bypasses 2D HRTF spatialization and wall occlusion for the given video-call
+   * peer IDs (centering them crisp at 20kHz), restoring full spatialization
+   * immediately when cleared on leaving the call.
+   */
+  setVideoCallPeers(peerIds: readonly string[]): void {
+    this.videoCallPeerIds.clear();
+    for (const id of peerIds) {
+      this.videoCallPeerIds.add(id);
+    }
+
+    for (const [peerId, graph] of this.peers) {
+      const bypassed = this.videoCallPeerIds.has(peerId);
+      graph.setSpatialBypass(bypassed, this.listenerPosition);
+      if (!bypassed) {
+        const pos = this.peerPositions.get(peerId) ?? { x: 0, y: 0 };
+        const state = this.computePeerAudioState(peerId, pos);
+        graph.updateTransform(pos, state.targetGain, state.occluded);
+      }
+    }
+    this.applyAllPeerAudioStates();
+  }
+
+  /**
    * Updates the local listener's 2D canvas coordinate, mapped to Web Audio
    * `(x, 0, y)`, and refreshes distance + private-zone gains for all peers.
    */
@@ -366,6 +432,15 @@ export class SpatialAudioEngine {
       POSITION_SMOOTHING_TIME_CONSTANT_S,
       false,
     );
+
+    // Keep bypassed video-call peer panners locked at listener origin so moving
+    // around the minimap during a call never pans their voices off-center.
+    for (const peerId of this.videoCallPeerIds) {
+      const graph = this.peers.get(peerId);
+      if (graph) {
+        graph.setSpatialBypass(true, this.listenerPosition);
+      }
+    }
 
     this.applyAllPeerAudioStates();
   }
@@ -395,6 +470,15 @@ export class SpatialAudioEngine {
    */
   setMasterGain(gain: number): void {
     this.masterGain = Math.max(0, gain);
+    // Keep bypassed video-call peer panners locked at listener origin so moving
+    // around the minimap during a call never pans their voices off-center.
+    for (const peerId of this.videoCallPeerIds) {
+      const graph = this.peers.get(peerId);
+      if (graph) {
+        graph.setSpatialBypass(true, this.listenerPosition);
+      }
+    }
+
     this.applyAllPeerAudioStates();
   }
 
@@ -425,17 +509,21 @@ export class SpatialAudioEngine {
       this.zoneManager.updateEntityPosition(peerId, initialPos);
     }
     const initialState = this.computePeerAudioState(peerId, initialPos);
+    const bypassed = this.videoCallPeerIds.has(peerId);
 
     const graph = new PeerAudioGraph({
       peerId,
       track,
       context,
       destination: context.destination,
-      initialPosition: initialPos,
+      initialPosition: bypassed ? this.listenerPosition : initialPos,
       initialDistanceGain: initialState.targetGain,
-      initialOccluded: initialState.occluded,
+      initialOccluded: bypassed ? false : initialState.occluded,
       factories: this.factories,
     });
+    if (bypassed) {
+      graph.setSpatialBypass(true, this.listenerPosition);
+    }
 
     this.peers.set(peerId, graph);
   }
@@ -503,6 +591,21 @@ export class SpatialAudioEngine {
     peerId: string,
     peerPos: WorldPoint2D,
   ): { readonly targetGain: number; readonly occluded: boolean | undefined } {
+    if (this.deafened || this.masterGain === 0) {
+      return { targetGain: 0, occluded: undefined };
+    }
+
+    const peerVolume = this.peerVolumes.get(peerId) ?? 1;
+
+    // WHY: Peers inside the active Discord-style video call bypass 2D distance,
+    // wall occlusion, and panning so voices remain crisp and centered at 20kHz.
+    if (this.videoCallPeerIds.has(peerId)) {
+      return {
+        targetGain: this.masterGain * peerVolume,
+        occluded: false,
+      };
+    }
+
     const distanceGain = computeCutoffGain(this.listenerPosition, peerPos);
     const zoneGain = this.zoneManager
       ? this.zoneManager.getIsolationGain(
@@ -511,21 +614,22 @@ export class SpatialAudioEngine {
         )
       : 1;
 
-    // Skip occlusion raycasts when a peer is beyond `maxDistance`, isolated in
-    // a different private zone, or silenced by master gain.
-    if (distanceGain === 0 || zoneGain === 0 || this.masterGain === 0) {
+    if (distanceGain === 0 || zoneGain === 0) {
       return { targetGain: 0, occluded: undefined };
     }
 
     if (this.occlusionWalls.length === 0) {
-      return { targetGain: distanceGain * zoneGain * this.masterGain, occluded: false };
+      return {
+        targetGain: distanceGain * zoneGain * this.masterGain * peerVolume,
+        occluded: false,
+      };
     }
 
     const occluded = isLineOfSightOccluded(this.listenerPosition, peerPos, this.occlusionWalls);
     const occlusionGain = occluded ? OCCLUDED_GAIN_MULTIPLIER : 1;
 
     return {
-      targetGain: distanceGain * zoneGain * this.masterGain * occlusionGain,
+      targetGain: distanceGain * zoneGain * this.masterGain * peerVolume * occlusionGain,
       occluded,
     };
   }

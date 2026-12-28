@@ -1,8 +1,9 @@
 /**
- * @fileoverview Public entrypoint for `@collab/shared` re-exporting all schemas
- * and inferred TypeScript types with zero circular dependencies.
+ * @fileoverview Public entrypoint for `@collab/shared` re-exporting all schemas,
+ * constants, and inferred TypeScript types with zero circular dependencies.
  * @module @collab/shared
  * @see Step 1.1 — Monorepo scaffold, typed configs, and shared schemas
+ * @see F1.1–F1.5 — Milestone v1.2 features expansion
  */
 
 export {
@@ -10,9 +11,25 @@ export {
   VelocitySchema,
   FacingDirectionSchema,
   ParticipantTransformSchema,
+  ZoneKindSchema,
+  DoorColliderSchema,
+  ZoneMetadataSchema,
+  InteractableSeatKindSchema,
+  InteractableSeatSchema,
+  KnockRequestSchema,
+  InvitePayloadSchema,
+  PrivateRoomStateSchema,
+  PrivateRoomActionAckSchema,
+  ChatChannelSchema,
   ChatScopeSchema,
+  QUICK_CHAT_TAGS,
   ChatPayloadSchema,
   ChatMessageSchema,
+  ChatHistoryPageSchema,
+  CreateInviteLinkRequestSchema,
+  CreateInviteLinkResponseSchema,
+  ValidateInviteResponseSchema,
+  VideoLayoutModeSchema,
   RoomMemberSchema,
   RoomJoinEventSchema,
   RoomLeaveEventSchema,
@@ -27,9 +44,24 @@ export type {
   Velocity,
   FacingDirection,
   ParticipantTransform,
+  ZoneKind,
+  DoorCollider,
+  ZoneMetadata,
+  InteractableSeatKind,
+  InteractableSeat,
+  KnockRequest,
+  InvitePayload,
+  PrivateRoomState,
+  PrivateRoomActionAck,
+  ChatChannel,
   ChatScope,
   ChatPayload,
   ChatMessage,
+  ChatHistoryPage,
+  CreateInviteLinkRequest,
+  CreateInviteLinkResponse,
+  ValidateInviteResponse,
+  VideoLayoutMode,
   RoomMember,
   RoomJoinEvent,
   RoomLeaveEvent,

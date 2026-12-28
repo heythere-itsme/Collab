@@ -1,22 +1,21 @@
 /**
- * @fileoverview Manages the PixiJS v8 `Application` lifecycle, Tiled floorplan
- * rendering (grid, floors, walls, private zones), manifest-driven `AvatarSprite`
- * instances with exponential damping and VAD rings, and split-axis collisions.
+ * @fileoverview Manages the PixiJS v8 `Application` lifecycle, scrolling camera
+ * container across the 80x56 (`2560x1792`) multi-room floorplan, dynamic locked
+ * `doorCollider` visuals, sittable `interactables` (`E` or click), padded
+ * 2-tile viewport culling, manifest-driven `AvatarSprite`s, and collisions.
  * @module @collab/web/engine/canvas/StageManager
- * @see Step 1.2 — PixiJS v8 stage initialization and delta-time local movement
- * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
- * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
- * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
- * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
- * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
- * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
- * @see Step 3.3 — Padded viewport culling and throttled FPS/RTT telemetry HUD
+ * @see Step 1.2–3.3 — PixiJS v8 stage, physics, occlusion, sprites, culling
+ * @see F1.1 — Expanded 80x56 multi-room map topology & sittable interactables
+ * @see F1.2 — Dynamic locked private-room door colliders & anti-spoof snap
  */
 
+import type { InteractableSeat } from '@collab/shared';
 import { Application, Container, Graphics, Text, type Ticker } from 'pixi.js';
 import { ASSETS_MANIFEST } from '../../config/assets.manifest';
-import { COLORS } from '../../config/colors.config';
 import { PHYSICS_CONFIG } from '../../config/physics.config';
+import { resolveThemeColor } from '../../config/themeBridge';
+import type { ColorTokenKey } from '../../config/colors.config';
+import { registerEjectionHandler } from '../../network/SocketClient';
 import {
   registerCullingStatsProvider,
   type CullingStats,
@@ -25,7 +24,11 @@ import type { RemotePeerState } from '../../store/useRoomStore';
 import { telemetryCollector } from '../../ui/TelemetryHud';
 import { spatialAudioEngine } from '../audio/SpatialAudioEngine';
 import { CollisionSystem } from '../physics/CollisionSystem';
-import { loadTiledMap, type ParsedFloorplan, type WorldRect } from '../physics/TiledMapParser';
+import {
+  loadTiledMap,
+  type ParsedFloorplan,
+  type WorldRect,
+} from '../physics/TiledMapParser';
 import { ZoneManager } from '../physics/ZoneManager';
 import {
   AvatarSprite,
@@ -33,15 +36,20 @@ import {
   type AvatarTextureSet,
 } from './AvatarSprite';
 import { InputController } from './InputController';
-import { resolveThemeColor } from '../../config/themeBridge';
 
 /** Extra viewport padding before culling tiles/sprites (unit: tiles). */
 export const CULL_PADDING_TILES = 2;
 
-/** Default tile width used for culling margin when no map is loaded (unit: pixels). */
 const DEFAULT_TILE_SIZE_PX = 32;
+const GRID_SPACING_PX = 64;
+const MAX_DELTA_SECONDS = 0.1;
+const GRID_ALPHA = 0.25;
+const GRID_LINE_WIDTH_PX = 1;
+const ZONE_FILL_ALPHA = 0.13;
+const ZONE_STROKE_ALPHA = 0.78;
+const ZONE_STROKE_WIDTH_PX = 2;
+const SEAT_INTERACT_DISTANCE_PX = 56;
 
-/** Bounding rectangle describing the visible camera viewport (unit: pixels). */
 export interface ViewportBounds {
   readonly x: number;
   readonly y: number;
@@ -50,8 +58,8 @@ export interface ViewportBounds {
 }
 
 /**
- * Tests whether a world-space rectangle overlaps the active viewport expanded
- * by `paddingPx` on every edge.
+ * Tests whether a world-space rectangle overlaps the active camera viewport
+ * expanded by `paddingPx` on every edge.
  *
  * WHY: Adding a 2-tile padding margin prevents visible pop-in when fast-moving
  * avatars or map tiles cross the screen edge between frames or during resizes.
@@ -79,42 +87,32 @@ interface CullableDisplayItem {
   readonly bounds: Pick<WorldRect, 'x' | 'y' | 'width' | 'height'>;
 }
 
-/** Spacing between rendered world grid lines (unit: pixels). */
-const GRID_SPACING_PX = 64;
-
-/** Maximum allowed simulation delta per frame (unit: seconds). */
-const MAX_DELTA_SECONDS = 0.1;
-
-/** Subtle line stroke alpha for background grid lines (unit: dimensionless 0..1). */
-const GRID_ALPHA = 0.35;
-
-/** Stroke width for background grid lines (unit: pixels). */
-const GRID_LINE_WIDTH_PX = 1;
-
-/** Translucent fill alpha for private zone polygons (unit: dimensionless 0..1). */
-const ZONE_FILL_ALPHA = 0.14;
-
-/** Border stroke alpha for private zone polygons (unit: dimensionless 0..1). */
-const ZONE_STROKE_ALPHA = 0.85;
-
-/** Border stroke width for private zone polygons (unit: pixels). */
-const ZONE_STROKE_WIDTH_PX = 2;
-
-/** Callback invoked whenever the local avatar's position changes. */
 export type PositionListener = (x: number, y: number) => void;
-
-/** Callback invoked whenever the local avatar's stabilized private zone changes. */
 export type ZoneChangeListener = (zoneName: string | null, zoneLabel: string | null) => void;
+export type SeatChangeListener = (seatId: string | null) => void;
 
-/**
- * Owns a single PixiJS v8 stage instance and encapsulates StrictMode-safe
- * async initialization, Tiled map loading, collisions, zones, and teardown.
- */
+function asColorKey(raw: string): ColorTokenKey {
+  if (
+    raw === 'canvasBg' ||
+    raw === 'avatarLocal' ||
+    raw === 'avatarRemote' ||
+    raw === 'wallFill' ||
+    raw === 'zoneHighlight'
+  ) {
+    return raw;
+  }
+  return 'zoneHighlight';
+}
+
 export class StageManager {
   private readonly input = new InputController();
   private app: Application | null = null;
+  private worldContainer: Container | null = null;
   private gridGraphics: Graphics | null = null;
   private mapLayer: Container | null = null;
+  private doorGraphics = new Map<string, Graphics>();
+  private seatGraphics = new Map<string, Graphics>();
+  private interactPrompt: Text | null = null;
   private cullableTiles: CullableDisplayItem[] = [];
   private tileSizePx = DEFAULT_TILE_SIZE_PX;
   private culledSprites = 0;
@@ -128,15 +126,42 @@ export class StageManager {
   private resizeObserver: ResizeObserver | null = null;
   private collisionSystem: CollisionSystem | null = null;
   private zoneManager: ZoneManager | null = null;
+  private floorplan: ParsedFloorplan | null = null;
+  private lockedDoorNames = new Set<string>();
+  private seatedSeatId: string | null = null;
   private worldWidthPx = 0;
   private worldHeightPx = 0;
   private destroyed = false;
   private onPositionChange: PositionListener | null = null;
   private onZoneChange: ZoneChangeListener | null = null;
+  private onSeatChange: SeatChangeListener | null = null;
   private lastReportedZone: string | null = null;
 
   private avatarX = 0;
   private avatarY = 0;
+
+  private readonly handleInteractKey = (event: KeyboardEvent): void => {
+    if (event.code !== 'KeyE' || this.destroyed) return;
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+
+    if (this.seatedSeatId) {
+      this.standUp();
+      return;
+    }
+    const nearest = this.findNearestSeat();
+    if (nearest) {
+      this.sitAt(nearest);
+    }
+  };
 
   private readonly handleTick = (ticker: Ticker): void => {
     if (this.destroyed || !this.localAvatar || !this.app) {
@@ -144,62 +169,67 @@ export class StageManager {
     }
 
     const rawDtSeconds = ticker.deltaMS / 1000;
-    // WHY: Clamping dt to <= 0.1s prevents massive position teleports when the
-    // browser resumes from a backgrounded tab, debugger pause, or frame stall.
     const dt = Math.min(Math.max(rawDtSeconds, 0), MAX_DELTA_SECONDS);
 
     const dir = this.input.getMovementVector();
     if (dir.x !== 0 || dir.y !== 0) {
+      // Pressing any movement key while seated automatically stands the avatar up.
+      if (this.seatedSeatId) {
+        this.standUp();
+      }
+
       const speed = PHYSICS_CONFIG.movementSpeed;
       const radius = PHYSICS_CONFIG.avatarRadius;
       const deltaX = dir.x * speed * dt;
       const deltaY = dir.y * speed * dt;
 
-      let nextX: number;
-      let nextY: number;
+      const resolved = this.collisionSystem
+        ? this.collisionSystem.resolveMove(this.avatarX, this.avatarY, deltaX, deltaY, radius)
+        : {
+            x: Math.min(Math.max(this.avatarX + deltaX, radius), Math.max(radius, this.worldWidthPx - radius)),
+            y: Math.min(Math.max(this.avatarY + deltaY, radius), Math.max(radius, this.worldHeightPx - radius)),
+          };
 
-      if (this.collisionSystem) {
-        const resolved = this.collisionSystem.resolveMove(
-          this.avatarX,
-          this.avatarY,
-          deltaX,
-          deltaY,
-          radius,
-        );
-        nextX = resolved.x;
-        nextY = resolved.y;
-      } else {
-        const maxW = this.app.screen.width;
-        const maxH = this.app.screen.height;
-        nextX = Math.min(Math.max(this.avatarX + deltaX, radius), Math.max(radius, maxW - radius));
-        nextY = Math.min(Math.max(this.avatarY + deltaY, radius), Math.max(radius, maxH - radius));
-      }
-
-      if (nextX !== this.avatarX || nextY !== this.avatarY) {
-        this.avatarX = nextX;
-        this.avatarY = nextY;
+      if (resolved.x !== this.avatarX || resolved.y !== this.avatarY) {
+        this.avatarX = resolved.x;
+        this.avatarY = resolved.y;
         this.localAvatar.setTargetPosition(this.avatarX, this.avatarY);
         this.debugRadiusGraphics?.position.set(this.avatarX, this.avatarY);
         this.onPositionChange?.(this.avatarX, this.avatarY);
       }
     }
 
-    // Update local avatar walk-cycle animation and live VAD ring.
+    // Update nearby interactable seat prompt.
+    if (this.interactPrompt) {
+      if (this.seatedSeatId) {
+        this.interactPrompt.visible = true;
+        this.interactPrompt.text = 'Seated · WASD or E to stand';
+        this.interactPrompt.position.set(this.avatarX, this.avatarY - 38);
+      } else {
+        const nearest = this.findNearestSeat();
+        if (nearest) {
+          this.interactPrompt.visible = true;
+          this.interactPrompt.text = `Press E · Sit (${nearest.label})`;
+          this.interactPrompt.position.set(nearest.x, nearest.y - 34);
+        } else {
+          this.interactPrompt.visible = false;
+        }
+      }
+    }
+
+    this.updateCamera();
+
     const localVad = spatialAudioEngine.sampleLocalVad();
     this.localAvatar.update(dt, localVad.level, localVad.isSpeaking);
 
-    // Smoothly interpolate all 20Hz remote peers to 60fps+ with exponential damping
-    // and update each peer's VAD speaking ring using pre-allocated buffers.
     for (const [peerId, avatar] of this.remoteAvatars) {
       const peerVad = spatialAudioEngine.samplePeerVad(peerId);
       avatar.update(dt, peerVad.level, peerVad.isSpeaking);
     }
 
-    // Apply 2-tile padded viewport culling to tiles and remote sprites.
     this.updateViewportCulling();
     telemetryCollector.recordFrame();
 
-    // Always tick zone debounce even when stationary so leaving a booth commits cleanly.
     const activeZone = spatialAudioEngine.refreshZoneIsolation();
     if (activeZone !== this.lastReportedZone) {
       this.lastReportedZone = activeZone;
@@ -207,20 +237,18 @@ export class StageManager {
     }
   };
 
-  /**
-   * Asynchronously initializes PixiJS v8 inside `container`, loads the Tiled
-   * floorplan, guarantees a collision-free spawn, and guards against
-   * unmount/abort during async setup (e.g. React 19 StrictMode).
-   */
   async init(
     container: HTMLElement,
     shouldAbort: () => boolean,
     onPositionChange?: PositionListener,
     onZoneChange?: ZoneChangeListener,
     onFloorplanLoaded?: (floorplan: ParsedFloorplan | null) => void,
+    onSeatChange?: SeatChangeListener,
+    initialSpawnOverride?: { readonly x: number; readonly y: number } | null,
   ): Promise<void> {
     this.onPositionChange = onPositionChange ?? null;
     this.onZoneChange = onZoneChange ?? null;
+    this.onSeatChange = onSeatChange ?? null;
 
     const bgHex = resolveThemeColor('canvasBg');
     const app = new Application();
@@ -232,10 +260,6 @@ export class StageManager {
       resolution: window.devicePixelRatio || 1,
     });
 
-    // WHY: React 19 StrictMode mounts, unmounts, and remounts effects in dev.
-    // If cleanup ran while `await app.init()` was pending, we must immediately
-    // destroy this orphaned Application and WebGL context instead of appending
-    // a leaked canvas or double-subscribing to the ticker.
     if (this.destroyed || shouldAbort()) {
       app.destroy(true, { children: true });
       return;
@@ -252,37 +276,49 @@ export class StageManager {
       return;
     }
 
-    this.remoteTextures = remoteTextures;
-
     this.app = app;
+    this.floorplan = floorplan;
+    this.remoteTextures = remoteTextures;
     container.appendChild(app.canvas);
 
     this.worldWidthPx = floorplan ? floorplan.widthPx : app.screen.width;
     this.worldHeightPx = floorplan ? floorplan.heightPx : app.screen.height;
     this.tileSizePx = floorplan ? floorplan.tileWidthPx : DEFAULT_TILE_SIZE_PX;
 
+    this.worldContainer = new Container();
+    app.stage.addChild(this.worldContainer);
+
     this.gridGraphics = new Graphics();
-    this.drawGrid(Math.max(app.screen.width, this.worldWidthPx), Math.max(app.screen.height, this.worldHeightPx));
-    app.stage.addChild(this.gridGraphics);
+    this.drawGrid(this.worldWidthPx, this.worldHeightPx);
+    this.worldContainer.addChild(this.gridGraphics);
 
     this.mapLayer = new Container();
-    app.stage.addChild(this.mapLayer);
+    this.worldContainer.addChild(this.mapLayer);
 
     if (floorplan) {
-      this.renderFloorplan(floorplan);
       this.collisionSystem = new CollisionSystem(
         floorplan.walls,
         floorplan.widthPx,
         floorplan.heightPx,
       );
       this.zoneManager = new ZoneManager(floorplan.privateZones);
-      const safeSpawn = this.collisionSystem.findSafeSpawn(
-        floorplan.defaultSpawn,
-        PHYSICS_CONFIG.avatarRadius,
-      );
+      this.renderFloorplan(floorplan);
+
+      // F1.4: Validate deep-link ?x=&y= spawn coordinates against walkable tiles;
+      // fall back to atrium default spawn if inside a wall or locked room.
+      const preferred =
+        initialSpawnOverride &&
+        this.collisionSystem.isWalkable(initialSpawnOverride, PHYSICS_CONFIG.avatarRadius) &&
+        this.zoneManager.getZoneKind(
+          this.zoneManager.findRawZone(initialSpawnOverride)?.zoneId ?? null,
+        ) !== 'private_invite'
+          ? initialSpawnOverride
+          : floorplan.defaultSpawn;
+
+      const safeSpawn = this.collisionSystem.findSafeSpawn(preferred, PHYSICS_CONFIG.avatarRadius);
       this.avatarX = safeSpawn.x;
       this.avatarY = safeSpawn.y;
-      // Seed listener position before attaching ZoneManager/occlusion walls so spawn state commits immediately.
+
       spatialAudioEngine.setListenerPosition(this.avatarX, this.avatarY);
       spatialAudioEngine.attachZoneManager(this.zoneManager);
       spatialAudioEngine.setOcclusionWalls(floorplan.walls);
@@ -292,7 +328,7 @@ export class StageManager {
     }
 
     this.remoteLayer = new Container();
-    app.stage.addChild(this.remoteLayer);
+    this.worldContainer.addChild(this.remoteLayer);
 
     this.debugRadiusGraphics = new Graphics();
     this.debugRadiusGraphics
@@ -304,7 +340,7 @@ export class StageManager {
       .stroke({ color: resolveThemeColor('zoneHighlight'), width: 1.5, alpha: 0.7 });
     this.debugRadiusGraphics.position.set(this.avatarX, this.avatarY);
     this.debugRadiusGraphics.visible = this.showAudioRadius;
-    app.stage.addChild(this.debugRadiusGraphics);
+    this.worldContainer.addChild(this.debugRadiusGraphics);
 
     this.localAvatar = new AvatarSprite({
       isLocal: true,
@@ -312,7 +348,24 @@ export class StageManager {
       initialX: this.avatarX,
       initialY: this.avatarY,
     });
-    app.stage.addChild(this.localAvatar.view);
+    this.worldContainer.addChild(this.localAvatar.view);
+
+    this.interactPrompt = new Text({
+      text: '',
+      style: {
+        fill: '#f8fafc',
+        fontSize: 12,
+        fontWeight: '600',
+        stroke: { color: resolveThemeColor('canvasBg'), width: 4 },
+      },
+    });
+    this.interactPrompt.anchor.set(0.5, 1);
+    this.interactPrompt.visible = false;
+    this.worldContainer.addChild(this.interactPrompt);
+
+    registerEjectionHandler((x, y) => {
+      this.forcePosition(x, y);
+    });
 
     onFloorplanLoaded?.(floorplan);
     this.onPositionChange?.(this.avatarX, this.avatarY);
@@ -321,25 +374,114 @@ export class StageManager {
     this.onZoneChange?.(initialZone, this.zoneManager?.getZoneLabel(initialZone) ?? null);
 
     this.resizeObserver = new ResizeObserver(() => {
-      if (this.destroyed || !this.app) {
-        return;
-      }
-      this.drawGrid(
-        Math.max(this.app.screen.width, this.worldWidthPx),
-        Math.max(this.app.screen.height, this.worldHeightPx),
-      );
+      if (this.destroyed || !this.app) return;
+      this.updateCamera();
+      this.updateViewportCulling();
     });
     this.resizeObserver.observe(container);
 
+    window.addEventListener('keydown', this.handleInteractKey);
     this.input.attach();
     registerCullingStatsProvider(() => this.getCullingStats());
+    this.updateCamera();
     this.updateViewportCulling();
     app.ticker.add(this.handleTick);
   }
 
+  private updateCamera(): void {
+    if (!this.app || !this.worldContainer) return;
+    const vw = this.app.screen.width;
+    const vh = this.app.screen.height;
+
+    const offsetX =
+      this.worldWidthPx <= vw
+        ? (vw - this.worldWidthPx) / 2
+        : Math.min(0, Math.max(vw - this.worldWidthPx, vw / 2 - this.avatarX));
+    const offsetY =
+      this.worldHeightPx <= vh
+        ? (vh - this.worldHeightPx) / 2
+        : Math.min(0, Math.max(vh - this.worldHeightPx, vh / 2 - this.avatarY));
+
+    this.worldContainer.position.set(Math.round(offsetX), Math.round(offsetY));
+  }
+
+  private getCurrentViewport(): ViewportBounds {
+    if (!this.app || !this.worldContainer) {
+      return { x: 0, y: 0, width: 0, height: 0 };
+    }
+    return {
+      x: -this.worldContainer.position.x,
+      y: -this.worldContainer.position.y,
+      width: this.app.screen.width,
+      height: this.app.screen.height,
+    };
+  }
+
+  private findNearestSeat(): InteractableSeat | null {
+    if (!this.floorplan) return null;
+    let best: InteractableSeat | null = null;
+    let bestDist = SEAT_INTERACT_DISTANCE_PX;
+    for (const seat of this.floorplan.interactables) {
+      const dist = Math.hypot(seat.x - this.avatarX, seat.y - this.avatarY);
+      if (dist <= bestDist) {
+        best = seat;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  private sitAt(seat: InteractableSeat): void {
+    this.seatedSeatId = seat.id;
+    this.avatarX = seat.x;
+    this.avatarY = seat.y;
+    this.localAvatar?.setTargetPosition(this.avatarX, this.avatarY);
+    this.debugRadiusGraphics?.position.set(this.avatarX, this.avatarY);
+    this.onPositionChange?.(this.avatarX, this.avatarY);
+    this.onSeatChange?.(seat.id);
+  }
+
+  private standUp(): void {
+    if (!this.seatedSeatId) return;
+    this.seatedSeatId = null;
+    this.onSeatChange?.(null);
+  }
+
   /**
-   * Returns current viewport-culling statistics for `TelemetryHud`.
+   * Moves the local avatar immediately (used by MiniMap waypoints and server
+   * private-room doorway clamping).
    */
+  forcePosition(x: number, y: number): void {
+    if (this.destroyed) return;
+    this.standUp();
+    const safe = this.collisionSystem
+      ? this.collisionSystem.findSafeSpawn({ x, y }, PHYSICS_CONFIG.avatarRadius)
+      : { x, y };
+    this.avatarX = safe.x;
+    this.avatarY = safe.y;
+    this.localAvatar?.setTargetPosition(this.avatarX, this.avatarY);
+    this.debugRadiusGraphics?.position.set(this.avatarX, this.avatarY);
+    this.updateCamera();
+    this.onPositionChange?.(this.avatarX, this.avatarY);
+  }
+
+  /**
+   * Updates locked private-room `doorCollider`s enforced on the local avatar.
+   */
+  setLockedDoorNames(lockedNames: ReadonlySet<string>): void {
+    this.lockedDoorNames = new Set(lockedNames);
+    if (!this.floorplan || !this.collisionSystem) return;
+
+    const activeLockedRects = this.floorplan.doors.filter((d) =>
+      this.lockedDoorNames.has(d.name),
+    );
+    this.collisionSystem.setLockedDoors(activeLockedRects);
+
+    for (const [doorName, graphic] of this.doorGraphics) {
+      graphic.visible = this.lockedDoorNames.has(doorName);
+    }
+  }
+
   getCullingStats(): CullingStats {
     return {
       culledSprites: this.culledSprites,
@@ -349,30 +491,16 @@ export class StageManager {
     };
   }
 
-  /**
-   * Updates `renderable` flags across map objects and remote avatar sprites
-   * using a 2-tile padding margin outside the active viewport bounds.
-   */
   private updateViewportCulling(): void {
-    if (!this.app) {
-      return;
-    }
-
-    const viewport: ViewportBounds = {
-      x: 0,
-      y: 0,
-      width: this.app.screen.width,
-      height: this.app.screen.height,
-    };
+    if (!this.app) return;
+    const viewport = this.getCurrentViewport();
     const paddingPx = CULL_PADDING_TILES * this.tileSizePx;
 
     let culledTiles = 0;
     for (const item of this.cullableTiles) {
       const visible = isRectVisibleInViewport(item.bounds, viewport, paddingPx);
       item.displayObject.renderable = visible;
-      if (!visible) {
-        culledTiles += 1;
-      }
+      if (!visible) culledTiles += 1;
     }
     this.culledTiles = culledTiles;
 
@@ -389,42 +517,33 @@ export class StageManager {
         viewport,
         paddingPx,
       );
-      // WHY: Audio-vs-visual decoupling — setting `renderable = false` skips
-      // PixiJS WebGL draw calls for off-screen avatars WITHOUT touching their
-      // `SpatialAudioEngine` graphs, so peers still within `maxDistance`
-      // remain smoothly spatialized and audible from off-screen.
+      // WHY: Audio-vs-visual decoupling keeps HRTF audio active for culled peers in range.
       avatar.view.renderable = visible;
-      if (!visible) {
-        culledSprites += 1;
-      }
+      if (!visible) culledSprites += 1;
     }
     this.culledSprites = culledSprites;
   }
 
-  /**
-   * Renders parsed Tiled `floor`, `walls`, and `private_zones` layers strictly
-   * using palette tokens from `colors.config.ts`.
-   */
   private renderFloorplan(floorplan: ParsedFloorplan): void {
     const layer = this.mapLayer;
-    if (!layer) {
-      return;
-    }
+    if (!layer) return;
 
     const wallColor = resolveThemeColor('wallFill');
-    const zoneColor = resolveThemeColor('zoneHighlight');
     this.cullableTiles = [];
+    this.doorGraphics.clear();
+    this.seatGraphics.clear();
 
     for (const floor of floorplan.floors) {
       const floorGraphic = new Graphics()
         .rect(floor.x, floor.y, floor.width, floor.height)
-        .stroke({ color: wallColor, width: GRID_LINE_WIDTH_PX, alpha: 0.5 });
+        .stroke({ color: wallColor, width: GRID_LINE_WIDTH_PX, alpha: 0.45 });
       layer.addChild(floorGraphic);
       this.cullableTiles.push({ displayObject: floorGraphic, bounds: floor });
     }
 
     const labelNodes: CullableDisplayItem[] = [];
     for (const zone of floorplan.privateZones) {
+      const color = resolveThemeColor(asColorKey(zone.themeKey));
       const flatPoints: number[] = [];
       for (const pt of zone.polygon) {
         flatPoints.push(pt.x, pt.y);
@@ -432,27 +551,34 @@ export class StageManager {
       if (flatPoints.length >= 6) {
         const zoneGraphic = new Graphics()
           .poly(flatPoints, true)
-          .fill({ color: zoneColor, alpha: ZONE_FILL_ALPHA })
+          .fill({ color, alpha: zone.kind === 'open' ? 0.08 : ZONE_FILL_ALPHA })
           .stroke({
-            color: zoneColor,
-            width: ZONE_STROKE_WIDTH_PX,
+            color,
+            width: zone.kind === 'private_invite' ? 3 : ZONE_STROKE_WIDTH_PX,
             alpha: ZONE_STROKE_ALPHA,
           });
         layer.addChild(zoneGraphic);
         this.cullableTiles.push({ displayObject: zoneGraphic, bounds: zone.bounds });
       }
 
+      const tagSuffix =
+        zone.kind === 'private_invite'
+          ? ' [Private]'
+          : zone.kind === 'video_call'
+            ? ' [Video]'
+            : '';
       const label = new Text({
-        text: zone.label,
+        text: `${zone.label}${tagSuffix}`,
         style: {
-          fill: zoneColor,
+          fill: color,
           fontSize: 13,
           fontWeight: '600',
         },
       });
-      label.position.set(zone.bounds.x + 12, zone.bounds.y + 10);
+      label.position.set(zone.bounds.x + 14, zone.bounds.y + 12);
       labelNodes.push({ displayObject: label, bounds: zone.bounds });
     }
+
     for (const item of labelNodes) {
       layer.addChild(item.displayObject);
       this.cullableTiles.push(item);
@@ -465,45 +591,59 @@ export class StageManager {
       layer.addChild(wallGraphic);
       this.cullableTiles.push({ displayObject: wallGraphic, bounds: wall });
     }
-  }
 
-  /**
-   * Redraws the background grid strictly using theme-bridged palette tokens.
-   */
-  private drawGrid(width: number, height: number): void {
-    const grid = this.gridGraphics;
-    if (!grid) {
-      return;
+    // Dynamic locked-door bars rendered across vault doorways.
+    for (const door of floorplan.doors) {
+      const doorGraphic = new Graphics()
+        .rect(door.x, door.y, door.width, door.height)
+        .fill({ color: '#ef4444', alpha: 0.45 })
+        .stroke({ color: '#fca5a5', width: 2, alpha: 0.9 });
+      doorGraphic.visible = this.lockedDoorNames.has(door.name);
+      layer.addChild(doorGraphic);
+      this.doorGraphics.set(door.name, doorGraphic);
     }
 
-    grid.clear();
+    // Clickable sittable seats/sofas/benches.
+    for (const seat of floorplan.interactables) {
+      const w = seat.kind === 'chair' ? 24 : 44;
+      const h = seat.kind === 'chair' ? 24 : 20;
+      const seatGraphic = new Graphics()
+        .roundRect(seat.x - w / 2, seat.y - h / 2, w, h, 6)
+        .fill({ color: resolveThemeColor('zoneHighlight'), alpha: 0.25 })
+        .stroke({ color: resolveThemeColor('zoneHighlight'), width: 1.5, alpha: 0.8 });
+      seatGraphic.eventMode = 'static';
+      seatGraphic.cursor = 'pointer';
+      seatGraphic.on('pointertap', () => {
+        if (Math.hypot(seat.x - this.avatarX, seat.y - this.avatarY) <= SEAT_INTERACT_DISTANCE_PX * 2) {
+          this.sitAt(seat);
+        }
+      });
+      layer.addChild(seatGraphic);
+      this.seatGraphics.set(seat.id, seatGraphic);
+      this.cullableTiles.push({
+        displayObject: seatGraphic,
+        bounds: { x: seat.x - w / 2, y: seat.y - h / 2, width: w, height: h },
+      });
+    }
+  }
 
+  private drawGrid(width: number, height: number): void {
+    const grid = this.gridGraphics;
+    if (!grid) return;
+    grid.clear();
     for (let x = 0; x <= width; x += GRID_SPACING_PX) {
       grid.moveTo(x, 0).lineTo(x, height);
     }
-
     for (let y = 0; y <= height; y += GRID_SPACING_PX) {
       grid.moveTo(0, y).lineTo(width, y);
     }
-
-    grid.stroke({
-      color: resolveThemeColor('wallFill'),
-      width: GRID_LINE_WIDTH_PX,
-      alpha: GRID_ALPHA,
-    });
+    grid.stroke({ color: resolveThemeColor('wallFill'), width: GRID_LINE_WIDTH_PX, alpha: GRID_ALPHA });
   }
 
-  /**
-   * Synchronizes rendered remote `AvatarSprite` targets with the latest room peer map.
-   * Positions are exponentially damped to 60fps+ inside `handleTick` (or snapped if > 250px).
-   */
   syncRemotePeers(peers: Record<string, RemotePeerState>): void {
     const layer = this.remoteLayer;
-    if (this.destroyed || !layer) {
-      return;
-    }
+    if (this.destroyed || !layer) return;
 
-    // Remove disconnected avatars and destroy their owned display objects.
     for (const [peerId, avatar] of this.remoteAvatars) {
       if (!(peerId in peers)) {
         layer.removeChild(avatar.view);
@@ -512,7 +652,6 @@ export class StageManager {
       }
     }
 
-    // Create or update target positions for active remote peers.
     for (const peer of Object.values(peers)) {
       let avatar = this.remoteAvatars.get(peer.userId);
       if (!avatar) {
@@ -530,9 +669,6 @@ export class StageManager {
     }
   }
 
-  /**
-   * Shows or hides the spatial audio `refDistance` / `maxDistance` debug rings.
-   */
   setShowAudioRadius(visible: boolean): void {
     this.showAudioRadius = visible;
     if (this.debugRadiusGraphics) {
@@ -540,28 +676,21 @@ export class StageManager {
     }
   }
 
-  /**
-   * Updates the local avatar's tint color from the selected lobby preset.
-   */
   setLocalAvatarTint(hex: string): void {
     this.localAvatar?.setTint(hex);
   }
 
-  /**
-   * Tears down listeners, observers, ticker callbacks, zone bindings, and the
-   * PixiJS v8 WebGL renderer/context without leaking GPU resources.
-   */
   destroy(): void {
-    if (this.destroyed) {
-      return;
-    }
-
+    if (this.destroyed) return;
     this.destroyed = true;
+    window.removeEventListener('keydown', this.handleInteractKey);
+    registerEjectionHandler(null);
     this.input.detach();
     spatialAudioEngine.attachZoneManager(null);
     spatialAudioEngine.setOcclusionWalls(null);
     this.collisionSystem = null;
     this.zoneManager = null;
+    this.floorplan = null;
 
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
@@ -575,6 +704,8 @@ export class StageManager {
       avatar.destroy();
     }
     this.remoteAvatars.clear();
+    this.doorGraphics.clear();
+    this.seatGraphics.clear();
     this.cullableTiles = [];
     this.culledSprites = 0;
     this.culledTiles = 0;
@@ -586,12 +717,14 @@ export class StageManager {
     }));
     this.remoteLayer = null;
     this.mapLayer = null;
+    this.interactPrompt?.destroy();
+    this.interactPrompt = null;
     this.debugRadiusGraphics?.destroy();
     this.debugRadiusGraphics = null;
     this.remoteTextures = null;
 
     if (this.localAvatar) {
-      this.app?.stage.removeChild(this.localAvatar.view);
+      this.worldContainer?.removeChild(this.localAvatar.view);
       this.localAvatar.destroy();
       this.localAvatar = null;
     }
@@ -602,8 +735,10 @@ export class StageManager {
       this.app = null;
     }
 
+    this.worldContainer = null;
     this.gridGraphics = null;
     this.onPositionChange = null;
     this.onZoneChange = null;
+    this.onSeatChange = null;
   }
 }

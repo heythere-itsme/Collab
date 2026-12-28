@@ -1,9 +1,12 @@
 /**
  * @fileoverview Axis-aligned bounding box (AABB) collision resolver with
- * independent X/Y split-axis resolution for smooth wall sliding and guaranteed
+ * independent X/Y split-axis resolution for smooth wall sliding, dynamic
+ * private-room `doorCollider` blocking, walkability checks, and guaranteed
  * collision-free spawn placement.
  * @module @collab/web/engine/physics/CollisionSystem
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
+ * @see F1.1 — Expanded multi-room map topology & zone metadata
+ * @see F1.2 — Invite-only private rooms with strict doorCollider access control
  */
 
 import { PHYSICS_CONFIG } from '../../config/physics.config';
@@ -32,10 +35,11 @@ function overlapsRect(cx: number, cy: number, halfExtent: number, rect: WorldRec
 
 /**
  * Performs AABB collision checks and split-axis wall-sliding movement resolution
- * against a static list of wall rectangles within bounded world dimensions.
+ * against static walls plus dynamically toggled locked-room `doorCollider`s.
  */
 export class CollisionSystem {
   private readonly walls: readonly WorldRect[];
+  private lockedDoors: readonly WorldRect[] = [];
   private readonly worldWidthPx: number;
   private readonly worldHeightPx: number;
 
@@ -46,8 +50,19 @@ export class CollisionSystem {
   }
 
   /**
-   * Checks whether an avatar box centered at `(x, y)` intersects any wall or
-   * extends outside the map boundaries.
+   * Updates the active locked `doorCollider` rectangles enforced on the local
+   * avatar (unlocked rooms or rooms where the user is owner/invited are omitted).
+   */
+  setLockedDoors(doors: readonly WorldRect[]): void {
+    // WHY: Separating dynamic door colliders from static walls lets invited
+    // peers and owners walk straight into locked private vaults while blocking
+    // uninvited peers client-side (backed authoritatively by the server).
+    this.lockedDoors = doors;
+  }
+
+  /**
+   * Checks whether an avatar box centered at `(x, y)` intersects any wall,
+   * locked door collider, or extends outside the map boundaries.
    */
   intersectsWall(
     x: number,
@@ -69,7 +84,20 @@ export class CollisionSystem {
       }
     }
 
+    for (const door of this.lockedDoors) {
+      if (overlapsRect(x, y, halfExtent, door)) {
+        return true;
+      }
+    }
+
     return false;
+  }
+
+  /**
+   * Convenience alias verifying whether `point` is walkable for deep-link spawns.
+   */
+  isWalkable(point: WorldPoint2D, halfExtent: number = PHYSICS_CONFIG.avatarRadius): boolean {
+    return !this.intersectsWall(point.x, point.y, halfExtent);
   }
 
   /**
@@ -86,39 +114,62 @@ export class CollisionSystem {
     const maxW = Math.max(halfExtent, this.worldWidthPx - halfExtent);
     const maxH = Math.max(halfExtent, this.worldHeightPx - halfExtent);
 
-    // Split-axis wall sliding (Step 1: X axis independently):
-    // Testing horizontal movement before vertical movement isolates collisions
-    // per axis. When walking diagonally into a vertical wall, only X is snapped
-    // flush to the wall face so the subsequent Y step continues sliding smoothly
-    // instead of halting the entire movement vector.
-    let nextX = Math.min(Math.max(currentX + deltaX, halfExtent), maxW);
-    if (deltaX !== 0) {
-      for (const wall of this.walls) {
-        if (overlapsRect(nextX, currentY, halfExtent, wall)) {
-          if (deltaX > 0) {
-            nextX = Math.min(nextX, wall.x - halfExtent);
-          } else {
-            nextX = Math.max(nextX, wall.x + wall.width + halfExtent);
-          }
-        }
+    // Split-axis wall sliding with swept substepping:
+    // Testing X before Y lets diagonal movement slide smoothly along walls.
+    // Substepping each axis by at most `halfExtent` prevents fast moves or
+    // lag-spike deltas from tunneling straight past thin 32px walls or locked
+    // private-room doorColliders.
+    const resolveSweptAxis = (
+      startX: number,
+      startY: number,
+      delta: number,
+      axis: 'x' | 'y',
+    ): number => {
+      const boundMax = axis === 'x' ? maxW : maxH;
+      const start = axis === 'x' ? startX : startY;
+      if (delta === 0) {
+        return Math.min(Math.max(start, halfExtent), boundMax);
       }
-    }
 
-    // Split-axis wall sliding (Step 2: Y axis independently using resolved `nextX`):
-    // Testing Y with the already-resolved `nextX` guarantees diagonal movement
-    // slides freely along horizontal walls and never tunnels into wall corners.
-    let nextY = Math.min(Math.max(currentY + deltaY, halfExtent), maxH);
-    if (deltaY !== 0) {
-      for (const wall of this.walls) {
-        if (overlapsRect(nextX, nextY, halfExtent, wall)) {
-          if (deltaY > 0) {
-            nextY = Math.min(nextY, wall.y - halfExtent);
-          } else {
-            nextY = Math.max(nextY, wall.y + wall.height + halfExtent);
+      const maxStep = Math.max(1, halfExtent);
+      const steps = Math.max(1, Math.ceil(Math.abs(delta) / maxStep));
+      const stepDelta = delta / steps;
+      let pos = Math.min(Math.max(start, halfExtent), boundMax);
+
+      for (let i = 0; i < steps; i += 1) {
+        const rawTarget = i === steps - 1 ? start + delta : start + stepDelta * (i + 1);
+        const target = Math.min(Math.max(rawTarget, halfExtent), boundMax);
+        let resolved = target;
+        const collide = (rect: WorldRect): void => {
+          const checkX = axis === 'x' ? resolved : startX;
+          const checkY = axis === 'y' ? resolved : startY;
+          if (overlapsRect(checkX, checkY, halfExtent, rect)) {
+            if (axis === 'x') {
+              resolved =
+                delta > 0
+                  ? Math.min(resolved, rect.x - halfExtent)
+                  : Math.max(resolved, rect.x + rect.width + halfExtent);
+            } else {
+              resolved =
+                delta > 0
+                  ? Math.min(resolved, rect.y - halfExtent)
+                  : Math.max(resolved, rect.y + rect.height + halfExtent);
+            }
           }
+        };
+        for (const wall of this.walls) collide(wall);
+        for (const door of this.lockedDoors) collide(door);
+        pos = resolved;
+        if (Math.abs(pos - target) > 1e-6) {
+          break;
         }
       }
-    }
+
+      return pos;
+    };
+
+    const nextX = resolveSweptAxis(currentX, currentY, deltaX, 'x');
+    const nextY = resolveSweptAxis(nextX, currentY, deltaY, 'y');
 
     return { x: nextX, y: nextY };
   }

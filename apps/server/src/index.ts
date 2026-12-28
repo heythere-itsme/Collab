@@ -1,10 +1,12 @@
 /**
  * @fileoverview Entrypoint for the `@collab/server` Fastify 5 + Socket.IO server.
  * Wires fail-fast env validation, explicit CORS allowlisting, Zod type provider,
- * the `POST /api/token` LiveKit route, and the Socket.IO room relay.
+ * LiveKit token minting, signed deep-link invite routes (F1.4), private-room
+ * ACLs (F1.2), and multi-channel tagged chat (F1.3).
  * @module @collab/server
  * @see Step 1.3 — Fastify LiveKit token endpoint, Socket.IO relay, and Docker Compose
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
+ * @see F1.2–F1.4 — Private rooms, multi-channel chat, signed deep-link invites
  */
 
 import cors from '@fastify/cors';
@@ -17,9 +19,10 @@ import {
 } from 'fastify-type-provider-zod';
 import { pathToFileURL } from 'node:url';
 import { loadEnv, type ServerEnv } from './config/env.js';
+import { createInviteStore, inviteRoute, type InviteStore } from './routes/invite.route.js';
 import { tokenRoute } from './routes/token.route.js';
-import { attachRoomSocketServer, type RoomSocketOptions } from './sockets/room.socket.js';
 import type { ChatSocketOptions } from './sockets/chat.socket.js';
+import { attachRoomSocketServer, type RoomSocketOptions } from './sockets/room.socket.js';
 
 /** Default HTTP/WebSocket listen port for local development (unit: TCP port number). */
 export const DEFAULT_SERVER_PORT = 3001;
@@ -39,9 +42,15 @@ export async function buildServer(
   env: ServerEnv,
   chatOptions?: ChatSocketOptions,
   roomOptions?: Omit<RoomSocketOptions, 'corsOrigins' | 'chat'>,
+  inviteOptions?: { readonly now?: () => number; readonly inviteStore?: InviteStore },
 ): Promise<FastifyInstance> {
   const app = Fastify({
     logger: env.NODE_ENV !== 'test',
+    // WHY (F1.4): Signed HMAC invite tokens (base64url payload + SHA-256 tag)
+    // are ~180–280 chars, exceeding Fastify's default 100-char route param cap.
+    routerOptions: {
+      maxParamLength: 512,
+    },
   });
 
   app.setValidatorCompiler(validatorCompiler);
@@ -50,7 +59,7 @@ export async function buildServer(
   // Enforce explicit CORS origin allowlist (no wildcard `*`).
   await app.register(cors, {
     origin: [...env.CORS_ORIGINS],
-    methods: ['GET', 'POST', 'OPTIONS'],
+    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
     credentials: true,
   });
 
@@ -73,7 +82,6 @@ export async function buildServer(
         ? (error as { statusCode: number }).statusCode
         : 500;
 
-    // Never leak internal details or secrets on 5xx responses.
     const safeMessage =
       statusCode >= 500
         ? 'Internal Server Error'
@@ -90,20 +98,35 @@ export async function buildServer(
 
   app.get('/health', async () => ({ status: 'ok' }));
 
-  await app.register(tokenRoute, { env });
-
-  attachRoomSocketServer(app.server, {
+  const { privateRoomRelay } = attachRoomSocketServer(app.server, {
     corsOrigins: env.CORS_ORIGINS,
     ...(chatOptions ? { chat: chatOptions } : {}),
     ...roomOptions,
+    privateRooms: {
+      ...roomOptions?.privateRooms,
+      livekit: {
+        url: env.LIVEKIT_URL,
+        apiKey: env.LIVEKIT_API_KEY,
+        apiSecret: env.LIVEKIT_API_SECRET,
+      },
+    },
   });
+
+  const inviteStore =
+    inviteOptions?.inviteStore ??
+    createInviteStore(env.LIVEKIT_API_SECRET, {
+      ...(inviteOptions?.now ? { now: inviteOptions.now } : {}),
+      onGrantAccess: (roomName, zoneId, userId) => {
+        privateRoomRelay.grantInviteAccess(roomName, zoneId, userId);
+      },
+    });
+
+  await app.register(tokenRoute, { env });
+  await app.register(inviteRoute, { env, inviteStore });
 
   return app;
 }
 
-/**
- * Starts the HTTP/WebSocket server using validated `process.env` settings.
- */
 async function start(): Promise<void> {
   const env = loadEnv();
   const app = await buildServer(env);

@@ -112,7 +112,9 @@ test.describe('Collab Office edge-case acceptance scenarios', () => {
     }
 
     await expect(viewer.getByText('2 peers')).toBeVisible({ timeout: 15_000 });
+    await pageA.getByRole('button', { name: 'Open share and invite menu' }).click();
     await pageA.getByRole('button', { name: 'Share Screen' }).click();
+    await pageB.getByRole('button', { name: 'Open share and invite menu' }).click();
     await pageB.getByRole('button', { name: 'Share Screen' }).click();
 
     const pip = viewer.getByLabel('Screen share viewer');

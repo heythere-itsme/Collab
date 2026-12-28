@@ -134,29 +134,35 @@ describe('SoloDemoController (offline AI bots)', () => {
       },
     };
 
-    // Seed floorplan with one horizontal wall between open floor and Marcus bot
+    // Seed floorplan with atrium_reception_desk between open floor and Marcus bot (1280, 650)
     useRoomStore.getState().setFloorplan({
-      widthPx: 1280,
-      heightPx: 800,
+      widthPx: 2560,
+      heightPx: 1792,
       tileWidthPx: 32,
       tileHeightPx: 32,
       floors: [],
-      walls: [{ id: 1, name: 'divider_lounge_pillar', x: 528, y: 544, width: 224, height: 24 }],
+      walls: [{ id: 1, name: 'atrium_reception_desk', x: 1184, y: 704, width: 192, height: 48 }],
+      doors: [],
+      interactables: [],
       privateZones: [
         {
           id: 20,
-          name: 'focus_booth_a',
-          label: 'Focus Booth A',
+          name: 'private-vault-a',
+          zoneId: 'private-vault-a',
+          label: 'Private Vault A',
+          kind: 'private_invite',
+          capacity: 8,
+          themeKey: 'avatarRemote',
           polygon: [
             { x: 40, y: 40 },
-            { x: 344, y: 40 },
-            { x: 344, y: 296 },
-            { x: 40, y: 296 },
+            { x: 472, y: 40 },
+            { x: 472, y: 536 },
+            { x: 40, y: 536 },
           ],
-          bounds: { id: 20, name: 'focus_booth_a', x: 40, y: 40, width: 304, height: 256 },
+          bounds: { id: 20, name: 'private-vault-a', x: 40, y: 40, width: 432, height: 496 },
         },
       ],
-      defaultSpawn: { x: 640, y: 400 },
+      defaultSpawn: { x: 1280, y: 896 },
     });
 
     const controller = new SoloDemoController({
@@ -170,8 +176,8 @@ describe('SoloDemoController (offline AI bots)', () => {
     expect(useRoomStore.getState().isDemoMode).toBe(true);
     expect(Object.keys(useRoomStore.getState().remotePeers)).toHaveLength(3);
 
-    // Move listener right above divider_lounge_pillar; Marcus bot (behind wall) should muffle to 600 Hz
-    controller.setListenerPosition(640, 420);
+    // Move listener right below atrium_reception_desk; Marcus bot (behind desk) muffles to 600 Hz
+    controller.setListenerPosition(1280, 820);
     expect(filters[1]!.frequency.value).toBe(OCCLUDED_CUTOFF_FREQ_HZ);
 
     // Tear down completely and assert zero leaked Web Audio nodes

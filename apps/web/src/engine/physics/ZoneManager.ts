@@ -1,11 +1,15 @@
 /**
  * @fileoverview Private-zone containment tracker using ray-casting
  * point-in-polygon detection with spatial boundary hysteresis and temporal
- * exit debounce to prevent audio flickering on zone edges.
+ * exit debounce to prevent audio flickering on zone edges. Supports F1.1
+ * typed zone kinds (`open`, `private_invite`, `video_call`).
  * @module @collab/web/engine/physics/ZoneManager
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
+ * @see F1.1 — Expanded multi-room map topology & zone metadata
+ * @see F1.2 — Invite-only private rooms with strict acoustic isolation
  */
 
+import type { ZoneKind } from '@collab/shared';
 import type { PrivateZone, WorldPoint2D, WorldRect } from './TiledMapParser';
 
 /** Spatial margin outside a polygon edge before an occupant is treated as leaving (unit: pixels). */
@@ -28,7 +32,7 @@ interface EntityZoneState {
 }
 
 /**
- * Computes the squared shortest distance from point `p` to line segment `ab`.
+ * Computes the shortest distance from point `p` to line segment `ab`.
  */
 function pointToSegmentDistance(p: WorldPoint2D, a: WorldPoint2D, b: WorldPoint2D): number {
   const dx = b.x - a.x;
@@ -94,20 +98,14 @@ export function isPointInPolygon(point: WorldPoint2D, polygon: readonly WorldPoi
     if (!vi || !vj) continue;
 
     // Ray-casting equation (even-odd rule):
-    // For each polygon edge `(vi -> vj)`, first test whether the horizontal ray
-    // `y = point.y` straddles the edge's vertical span:
-    //   (vi.y > point.y) !== (vj.y > point.y)
-    // Using a strict half-open comparison prevents double-counting shared vertices
-    // and skips horizontal edges automatically (avoiding divide-by-zero).
+    // For each polygon edge `(vi -> vj)`, test whether the horizontal ray
+    // `y = point.y` straddles the edge's vertical span with half-open logic
+    // to prevent double-counting shared vertices and skip horizontal edges.
     const straddlesY = (vi.y > point.y) !== (vj.y > point.y);
     if (!straddlesY) {
       continue;
     }
 
-    // Solve for the X coordinate where the edge crosses `y = point.y`:
-    //   intersectionX = vi.x + ((point.y - vi.y) * (vj.x - vi.x)) / (vj.y - vi.y)
-    // If `point.x < intersectionX`, the `+X` ray crosses this edge once; toggle
-    // parity. An odd total crossing count means `point` lies inside the polygon.
     const intersectionX = vi.x + ((point.y - vi.y) * (vj.x - vi.x)) / (vj.y - vi.y);
     if (point.x < intersectionX) {
       inside = !inside;
@@ -134,6 +132,7 @@ export class ZoneManager {
     this.zones = zones;
     for (const zone of zones) {
       this.zoneByName.set(zone.name, zone);
+      this.zoneByName.set(zone.zoneId, zone);
     }
     this.hysteresisPx = options.hysteresisPx ?? DEFAULT_ZONE_HYSTERESIS_PX;
     this.debounceMs = options.debounceMs ?? DEFAULT_ZONE_DEBOUNCE_MS;
@@ -141,14 +140,40 @@ export class ZoneManager {
   }
 
   /**
-   * Returns all configured private zones for rendering or HUD inspection.
+   * Returns all configured zones for rendering or HUD inspection.
    */
   getZones(): readonly PrivateZone[] {
     return this.zones;
   }
 
   /**
-   * Returns the display label for a named private zone, or `null` for open floor.
+   * Looks up a zone definition by `zoneId`.
+   */
+  getZone(zoneId: string | null): PrivateZone | null {
+    if (!zoneId) {
+      return null;
+    }
+    return this.zoneByName.get(zoneId) ?? null;
+  }
+
+  /**
+   * Returns the typed `ZoneKind` for a zone ID (`null` when in unzoned corridor).
+   */
+  getZoneKind(zoneId: string | null): ZoneKind | null {
+    if (!zoneId) {
+      return null;
+    }
+    const zone = this.zoneByName.get(zoneId);
+    if (!zone) {
+      return null;
+    }
+    // WHY: Legacy unit fixtures / Tiled maps created before F1.1 omit `kind`
+    // and expect private-booth isolation by default.
+    return zone.kind ?? 'private_invite';
+  }
+
+  /**
+   * Returns the display label for a named zone, or `null` for unzoned open floor.
    */
   getZoneLabel(zoneName: string | null): string | null {
     if (!zoneName) {
@@ -158,7 +183,21 @@ export class ZoneManager {
   }
 
   /**
-   * Returns the raw (non-debounced) private zone containing `point`, or `null`.
+   * Returns the center coordinate of a named zone for waypoint teleporting.
+   */
+  getZoneCenter(zoneId: string): WorldPoint2D | null {
+    const zone = this.zoneByName.get(zoneId);
+    if (!zone) {
+      return null;
+    }
+    return {
+      x: zone.bounds.x + zone.bounds.width / 2,
+      y: zone.bounds.y + zone.bounds.height / 2,
+    };
+  }
+
+  /**
+   * Returns the raw (non-debounced) zone containing `point`, or `null`.
    */
   findRawZone(point: WorldPoint2D): PrivateZone | null {
     for (const zone of this.zones) {
@@ -173,8 +212,8 @@ export class ZoneManager {
   }
 
   /**
-   * Updates and returns the stabilized (hysteresis + debounced) zone name for
-   * an entity (`'local'` or remote `peerId`), or `null` when in the open floor.
+   * Updates and returns the stabilized (hysteresis + debounced) zone ID for
+   * an entity (`'__listener__'` or remote `peerId`), or `null` when unzoned.
    */
   updateEntityPosition(entityId: string, point: WorldPoint2D): string | null {
     const rawZone = this.findRawZone(point);
@@ -183,7 +222,6 @@ export class ZoneManager {
 
     const existing = this.entityStates.get(entityId);
     if (!existing) {
-      // Seed initial zone immediately so peers spawning in booths isolate on frame 1.
       this.entityStates.set(entityId, {
         activeZoneName: rawZoneName,
         pendingZoneName: null,
@@ -192,9 +230,6 @@ export class ZoneManager {
       return rawZoneName;
     }
 
-    // Apply spatial hysteresis while staying inside the current active zone:
-    // if the point drifted just outside the boundary within `hysteresisPx`,
-    // keep the active zone sticky to ignore micro-jitter along the edge.
     let candidateZoneName = rawZoneName;
     if (existing.activeZoneName !== null && rawZoneName === null) {
       const currentZone = this.zoneByName.get(existing.activeZoneName);
@@ -229,7 +264,7 @@ export class ZoneManager {
   }
 
   /**
-   * Returns the currently committed zone name for an entity, or `null` if unknown.
+   * Returns the currently committed zone ID for an entity, or `null` if unknown.
    */
   getActiveZone(entityId: string): string | null {
     return this.entityStates.get(entityId)?.activeZoneName ?? null;
@@ -237,12 +272,23 @@ export class ZoneManager {
 
   /**
    * Evaluates audio isolation gain multiplier (`1` audible, `0` isolated)
-   * between listener and peer based on exact private-zone matching:
-   * - Inside a named private zone: hear only peers in that exact zone.
-   * - Outside all private zones (open floor): hear only peers on the open floor.
+   * between listener and peer:
+   * - WHY: `private_invite` rooms strictly isolate both ways (even at close
+   *   range), whereas `open` zones (e.g., Atrium <-> Cubicles) blend seamlessly
+   *   via distance attenuation so walking across open-office thresholds never
+   *   abruptly mutes coworkers standing nearby.
    */
   getIsolationGain(listenerZone: string | null, peerZone: string | null): number {
-    return listenerZone === peerZone ? 1 : 0;
+    const listenerKind = this.getZoneKind(listenerZone);
+    const peerKind = this.getZoneKind(peerZone);
+    const listenerPrivate = listenerKind === 'private_invite';
+    const peerPrivate = peerKind === 'private_invite';
+
+    if (listenerPrivate || peerPrivate) {
+      return listenerZone === peerZone ? 1 : 0;
+    }
+
+    return 1;
   }
 
   /**

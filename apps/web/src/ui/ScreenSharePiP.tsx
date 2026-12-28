@@ -66,18 +66,37 @@ export function ScreenSharePiP(): ReactElement | null {
   const remoteScreenShares = useRoomStore((s) => s.remoteScreenShares);
   const remotePeers = useRoomStore((s) => s.remotePeers);
   const peerZones = useRoomStore((s) => s.peerZones);
+  const privateRooms = useRoomStore((s) => s.privateRooms);
+  const identity = useRoomStore((s) => s.identity);
   const localPosition = useRoomStore((s) => s.localPosition);
   const localZoneName = useRoomStore((s) => s.localZoneName);
+  const activeVideoZoneId = useRoomStore((s) => s.activeVideoZoneId);
+  const videoCallMinimized = useRoomStore((s) => s.videoCallMinimized);
   const [collapsed, setCollapsed] = useState(false);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
 
   const visibleShares = useMemo(() => {
+    if (activeVideoZoneId && !videoCallMinimized) {
+      return [];
+    }
     return Object.values(remoteScreenShares).filter((share) => {
       const peer = remotePeers[share.peerId];
       if (!peer) {
         return false;
       }
       const sharerZone = peerZones[share.peerId] ?? null;
+      // WHY (F1.2 defense-in-depth): Never expose a locked private room's
+      // screen share to unauthorized outsiders even if zone sync lags briefly.
+      if (sharerZone) {
+        const roomAcl = privateRooms[sharerZone];
+        if (
+          roomAcl?.isLocked &&
+          roomAcl.ownerId !== identity &&
+          !roomAcl.invitedUserIds.includes(identity)
+        ) {
+          return false;
+        }
+      }
       return isScreenShareVisibleToListener(
         localPosition,
         localZoneName,
@@ -85,7 +104,7 @@ export function ScreenSharePiP(): ReactElement | null {
         sharerZone,
       );
     });
-  }, [localPosition, localZoneName, peerZones, remotePeers, remoteScreenShares]);
+  }, [activeVideoZoneId, identity, localPosition, localZoneName, peerZones, privateRooms, remotePeers, remoteScreenShares, videoCallMinimized]);
 
   const activeShare =
     visibleShares.find((entry) => entry.peerId === selectedPeerId) ?? visibleShares[0] ?? null;

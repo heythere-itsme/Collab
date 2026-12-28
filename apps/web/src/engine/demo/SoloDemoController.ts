@@ -72,10 +72,10 @@ const DEMO_BOT_CONFIGS: readonly DemoBotConfig[] = [
     userId: 'demo-bot-open',
     displayName: 'Aria (AI)',
     kind: 'oscillator',
-    baseFreqHz: 261.63, // C4 gentle sine hum
-    centerX: 640,
-    centerY: 360,
-    radiusX: 180,
+    baseFreqHz: 261.63, // C4 gentle sine hum patrolling Central Atrium
+    centerX: 1420,
+    centerY: 896,
+    radiusX: 110,
     radiusY: 45,
     speedRadPerSec: 0.75,
     initialPhase: 0,
@@ -84,11 +84,11 @@ const DEMO_BOT_CONFIGS: readonly DemoBotConfig[] = [
     userId: 'demo-bot-pillar',
     displayName: 'Marcus (AI)',
     kind: 'oscillator',
-    baseFreqHz: 329.63, // E4 behind divider_lounge_pillar to showcase occlusion
-    centerX: 640,
-    centerY: 645,
-    radiusX: 120,
-    radiusY: 18,
+    baseFreqHz: 329.63, // E4 behind atrium_reception_desk for instant wall-occlusion muffling
+    centerX: 1280,
+    centerY: 650,
+    radiusX: 90,
+    radiusY: 14,
     speedRadPerSec: -0.6,
     initialPhase: 1.4,
   },
@@ -96,11 +96,11 @@ const DEMO_BOT_CONFIGS: readonly DemoBotConfig[] = [
     userId: 'demo-bot-booth',
     displayName: 'Sora (AI)',
     kind: 'buffer',
-    baseFreqHz: 392.0, // G4 filtered pulsing buffer inside Focus Booth A
-    centerX: 190,
-    centerY: 165,
-    radiusX: 65,
-    radiusY: 45,
+    baseFreqHz: 392.0, // G4 filtered pulsing buffer inside Private Vault A
+    centerX: 256,
+    centerY: 280,
+    radiusX: 70,
+    radiusY: 50,
     speedRadPerSec: 0.9,
     initialPhase: 2.6,
   },
@@ -228,7 +228,10 @@ export class SoloDemoController {
       senderId: 'demo-system',
       senderName: 'Demo Guide',
       scope: 'proximity',
-      body: 'Offline Solo Demo active! Walk toward Marcus (behind the south wall) for occlusion muffling or enter Focus Booth A to isolate Sora.',
+      channel: 'proximity',
+      tags: [],
+      mentions: [],
+      body: 'Offline Solo Demo active! Walk toward Marcus (behind the south wall) for occlusion muffling or enter Private Vault A to isolate Sora.',
       sentAt: this.now(),
     });
 

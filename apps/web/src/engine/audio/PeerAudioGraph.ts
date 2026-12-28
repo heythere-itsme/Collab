@@ -8,6 +8,7 @@
  * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
  * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
  * @see Step 4.2 — Safari/Firefox PannerNode quirks and WAI-ARIA keyboard navigation
+ * @see F1.5 — Discord-style video call spatial-audio bypass handoff
  */
 
 import { PHYSICS_CONFIG } from '../../config/physics.config';
@@ -83,6 +84,7 @@ export class PeerAudioGraph {
   private readonly pannerNode: PannerNode;
   private readonly gainNode: GainNode;
   private occluded: boolean;
+  private spatialBypassed = false;
   private disposed = false;
 
   constructor(options: PeerAudioGraphOptions) {
@@ -168,6 +170,28 @@ export class PeerAudioGraph {
   }
 
   /**
+   * Switches between full 3D HRTF spatialization and crisp centered video-call
+   * audio (opens `BiquadFilterNode` to 20kHz and removes panning offset).
+   */
+  setSpatialBypass(bypassed: boolean, listenerPosition: WorldPoint2D): void {
+    if (this.disposed || this.spatialBypassed === bypassed) {
+      return;
+    }
+    this.spatialBypassed = bypassed;
+    if (bypassed) {
+      this.applyPannerPosition(listenerPosition.x, listenerPosition.y, false);
+      this.setOccluded(false);
+    }
+  }
+
+  /**
+   * Returns `true` when this peer's spatial panning is currently bypassed for a video call.
+   */
+  isSpatialBypassed(): boolean {
+    return this.spatialBypassed;
+  }
+
+  /**
    * Smoothly updates the peer's 3D panner position on the XZ plane `(x, 0, y)`,
    * target attenuation gain, and optional wall-occlusion filter cutoff.
    */
@@ -179,10 +203,14 @@ export class PeerAudioGraph {
     // XZ plane mapping: canvas (x, y) -> Web Audio (x, 0, y).
     // Smoothing with `setTargetAtTime()` avoids abrupt step changes that cause
     // audible zipper noise / clicking when 20Hz position packets arrive.
-    this.applyPannerPosition(position.x, position.y, false);
-
-    if (occluded !== undefined) {
-      this.setOccluded(occluded);
+    // WHY: Video-call peers bypass 2D HRTF offset so their voices stay centered.
+    if (!this.spatialBypassed) {
+      this.applyPannerPosition(position.x, position.y, false);
+      if (occluded !== undefined) {
+        this.setOccluded(occluded);
+      }
+    } else {
+      this.setOccluded(false);
     }
 
     this.setGain(targetGain);

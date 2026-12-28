@@ -378,6 +378,37 @@ describe('SpatialAudioEngine & PeerAudioGraph', () => {
 
     await h.engine.dispose();
   });
+
+  it('bypasses HRTF panning and occlusion for video-call peers and restores on leave (F1.5)', async () => {
+    const h = createFakeAudioHarness();
+    await h.engine.unlock();
+    h.engine.setListenerPosition(100, 100);
+    h.engine.setOcclusionWalls([{ id: 1, name: 'wall', x: 300, y: 0, width: 20, height: 400 }]);
+    h.engine.setPeerPosition('caller', 1200, 100); // far + behind wall
+    h.engine.attachPeerTrack('caller', { id: 'caller' } as MediaStreamTrack);
+
+    expect(h.gains.get('caller')!.gain.value).toBe(0);
+
+    // Enter video call: bypasses distance, occlusion, and centers panner at listener
+    h.engine.setVideoCallPeers(['caller']);
+    expect(h.gains.get('caller')!.gain.value).toBe(1);
+    expect(h.filters.get('caller')!.frequency.value).toBe(CLEAR_CUTOFF_FREQ_HZ);
+    expect(h.panners.get('caller')!.positionX.value).toBe(100);
+
+    // Per-peer volume slider and deafen
+    h.engine.setPeerVolume('caller', 0.5);
+    expect(h.gains.get('caller')!.gain.value).toBe(0.5);
+    h.engine.setDeafened(true);
+    expect(h.gains.get('caller')!.gain.value).toBe(0);
+    h.engine.setDeafened(false);
+    expect(h.gains.get('caller')!.gain.value).toBe(0.5);
+
+    // Leave video call: immediately restores spatial cutoff & wall occlusion
+    h.engine.setVideoCallPeers([]);
+    expect(h.gains.get('caller')!.gain.value).toBe(0);
+
+    await h.engine.dispose();
+  });
 });
 
 describe('VadMeter', () => {

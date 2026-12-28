@@ -15,6 +15,7 @@ import type { ReactElement } from 'react';
 import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
 import { useRoomStore } from '../store/useRoomStore';
+import { ShareButton } from './ShareButton';
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:ring-offset-1 focus-visible:ring-offset-canvas-bg';
@@ -28,7 +29,6 @@ export function BasicHud(): ReactElement {
   const isMuted = useRoomStore((s) => s.isMuted);
   const listenOnly = useRoomStore((s) => s.listenOnly);
   const isDemoMode = useRoomStore((s) => s.isDemoMode);
-  const isScreenSharing = useRoomStore((s) => s.isScreenSharing);
   const screenShareNotice = useRoomStore((s) => s.screenShareNotice);
   const showAudioRadius = useRoomStore((s) => s.showAudioRadius);
   const showTelemetry = useRoomStore((s) => s.showTelemetry);
@@ -39,10 +39,6 @@ export function BasicHud(): ReactElement {
 
   const handleToggleMute = (): void => {
     void liveKitManager.toggleMute();
-  };
-
-  const handleToggleScreenShare = (): void => {
-    void liveKitManager.toggleScreenShare();
   };
 
   const handleLeave = (): void => {
@@ -130,22 +126,7 @@ export function BasicHud(): ReactElement {
           {isDemoMode ? 'Demo Mode' : listenOnly ? 'Listen-only' : isMuted ? 'Unmute' : 'Mute'}
         </button>
 
-        <button
-          type="button"
-          onClick={handleToggleScreenShare}
-          disabled={isDemoMode}
-          aria-pressed={isScreenSharing}
-          aria-label={isDemoMode ? 'Screen sharing unavailable in offline solo demo' : isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
-          className={`rounded-lg border border-wall-fill px-2.5 py-1 font-semibold transition ${FOCUS_RING} ${
-            isDemoMode
-              ? 'cursor-not-allowed opacity-50'
-              : isScreenSharing
-                ? 'bg-zone-highlight text-canvas-bg hover:brightness-110'
-                : 'text-slate-100 hover:bg-wall-fill/50'
-          }`}
-        >
-          {isScreenSharing ? 'Stop Share' : 'Share Screen'}
-        </button>
+        <ShareButton />
 
         <button
           type="button"

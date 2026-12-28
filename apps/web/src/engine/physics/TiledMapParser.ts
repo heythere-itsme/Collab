@@ -1,10 +1,21 @@
 /**
  * @fileoverview Parser for Tiled JSON v1.10+ map exports extracting `floor`,
- * `walls`, and `private_zones` object layers into normalized world-space
- * geometry. Offsets Tiled polygon vertices by each object's `(x, y)` origin.
+ * `walls`, `doors`, `private_zones`/`zones` (typed with `zoneId`, `label`,
+ * `kind`, `capacity`, `doorCollider`, and `themeKey`), and `interactables`
+ * layers into normalized world-space geometry. Offsets Tiled polygon vertices
+ * by each object's `(x, y)` origin.
  * @module @collab/web/engine/physics/TiledMapParser
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
+ * @see F1.1 — Expanded 80x56 multi-room map topology & zone metadata
  */
+
+import type {
+  DoorCollider,
+  FacingDirection,
+  InteractableSeat,
+  InteractableSeatKind,
+  ZoneKind,
+} from '@collab/shared';
 
 /** 2D world-space coordinate point (unit: pixels). */
 export interface WorldPoint2D {
@@ -22,11 +33,17 @@ export interface WorldRect {
   readonly height: number;
 }
 
-/** Parsed closed polygon zone in world coordinates (unit: pixels). */
+/** Parsed closed polygon zone with F1.1 typed room metadata in world coordinates. */
 export interface PrivateZone {
   readonly id: number;
+  /** Alias matching `zoneId` for backwards compatibility with Step 2.2 callers. */
   readonly name: string;
+  readonly zoneId: string;
   readonly label: string;
+  readonly kind: ZoneKind;
+  readonly capacity: number;
+  readonly themeKey: string;
+  readonly doorCollider?: DoorCollider | undefined;
   readonly polygon: readonly WorldPoint2D[];
   readonly bounds: WorldRect;
 }
@@ -39,7 +56,9 @@ export interface ParsedFloorplan {
   readonly tileHeightPx: number;
   readonly floors: readonly WorldRect[];
   readonly walls: readonly WorldRect[];
+  readonly doors: readonly DoorCollider[];
   readonly privateZones: readonly PrivateZone[];
+  readonly interactables: readonly InteractableSeat[];
   readonly defaultSpawn: WorldPoint2D;
 }
 
@@ -57,6 +76,7 @@ interface TiledVertex {
 interface TiledObject {
   readonly id: number;
   readonly name?: string;
+  readonly type?: string;
   readonly x: number;
   readonly y: number;
   readonly width?: number;
@@ -80,6 +100,7 @@ interface TiledMapJson {
   readonly tilewidth: number;
   readonly tileheight: number;
   readonly layers: readonly TiledLayer[];
+  readonly properties?: readonly TiledProperty[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -90,11 +111,28 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-function getStringProperty(obj: TiledObject, key: string): string | undefined {
-  const prop = obj.properties?.find((entry) => entry.name === key);
-  return prop && typeof prop.value === 'string' && prop.value.trim().length > 0
-    ? prop.value.trim()
-    : undefined;
+function getProp(
+  properties: readonly TiledProperty[] | undefined,
+  key: string,
+): unknown {
+  return properties?.find((entry) => entry.name === key)?.value;
+}
+
+function getStringProperty(
+  properties: readonly TiledProperty[] | undefined,
+  key: string,
+): string | undefined {
+  const value = getProp(properties, key);
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function getPositiveIntProperty(
+  properties: readonly TiledProperty[] | undefined,
+  key: string,
+  fallback: number,
+): number {
+  const value = getProp(properties, key);
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : fallback;
 }
 
 function validateTiledMap(raw: unknown): TiledMapJson {
@@ -124,8 +162,10 @@ function validateTiledMap(raw: unknown): TiledMapJson {
   return raw as unknown as TiledMapJson;
 }
 
-function getObjectLayer(map: TiledMapJson, layerName: string): readonly TiledObject[] {
-  const layer = map.layers.find((entry) => entry.name === layerName && entry.type === 'objectgroup');
+function getObjectLayer(map: TiledMapJson, layerNames: readonly string[]): readonly TiledObject[] {
+  const layer = map.layers.find(
+    (entry) => layerNames.includes(entry.name) && entry.type === 'objectgroup',
+  );
   if (!layer || !Array.isArray(layer.objects)) {
     return [];
   }
@@ -135,11 +175,18 @@ function getObjectLayer(map: TiledMapJson, layerName: string): readonly TiledObj
 function parseRectObject(obj: TiledObject, fallbackPrefix: string): WorldRect {
   const width = obj.width ?? 0;
   const height = obj.height ?? 0;
-  if (!isFiniteNumber(obj.x) || !isFiniteNumber(obj.y) || !isFiniteNumber(width) || !isFiniteNumber(height)) {
+  if (
+    !isFiniteNumber(obj.x) ||
+    !isFiniteNumber(obj.y) ||
+    !isFiniteNumber(width) ||
+    !isFiniteNumber(height)
+  ) {
     throw new Error(`Invalid rectangle geometry on Tiled object id=${String(obj.id)}.`);
   }
   if (width <= 0 || height <= 0) {
-    throw new Error(`Tiled rectangle object id=${String(obj.id)} must have positive width and height.`);
+    throw new Error(
+      `Tiled rectangle object id=${String(obj.id)} must have positive width and height.`,
+    );
   }
   return {
     id: obj.id,
@@ -151,7 +198,11 @@ function parseRectObject(obj: TiledObject, fallbackPrefix: string): WorldRect {
   };
 }
 
-function computePolygonBounds(id: number, name: string, polygon: readonly WorldPoint2D[]): WorldRect {
+function computePolygonBounds(
+  id: number,
+  name: string,
+  polygon: readonly WorldPoint2D[],
+): WorldRect {
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
@@ -174,13 +225,32 @@ function computePolygonBounds(id: number, name: string, polygon: readonly WorldP
   };
 }
 
-function parsePrivateZone(obj: TiledObject): PrivateZone {
+function parseZoneKind(raw: string | undefined): ZoneKind {
+  if (raw === 'open' || raw === 'private_invite' || raw === 'video_call') {
+    return raw;
+  }
+  // WHY: Default legacy Step 2.2 fixtures without an explicit `kind` property
+  // to `'private_invite'` so existing strict booth isolation tests stay intact.
+  return 'private_invite';
+}
+
+function parsePrivateZone(
+  obj: TiledObject,
+  doorByName: ReadonlyMap<string, DoorCollider>,
+): PrivateZone {
   if (!isFiniteNumber(obj.x) || !isFiniteNumber(obj.y)) {
     throw new Error(`Invalid origin on Tiled private zone id=${String(obj.id)}.`);
   }
 
-  const name = obj.name && obj.name.trim().length > 0 ? obj.name.trim() : `zone_${obj.id}`;
-  const label = getStringProperty(obj, 'label') ?? name;
+  const zoneId =
+    getStringProperty(obj.properties, 'zoneId') ??
+    (obj.name && obj.name.trim().length > 0 ? obj.name.trim() : `zone_${obj.id}`);
+  const label = getStringProperty(obj.properties, 'label') ?? zoneId;
+  const kind = parseZoneKind(getStringProperty(obj.properties, 'kind') ?? obj.type);
+  const capacity = getPositiveIntProperty(obj.properties, 'capacity', 16);
+  const themeKey = getStringProperty(obj.properties, 'themeKey') ?? 'zoneHighlight';
+  const doorName = getStringProperty(obj.properties, 'doorCollider');
+  const doorCollider = doorName ? doorByName.get(doorName) : undefined;
 
   let polygon: WorldPoint2D[];
   if (Array.isArray(obj.polygon) && obj.polygon.length >= 3) {
@@ -191,7 +261,7 @@ function parsePrivateZone(obj: TiledObject): PrivateZone {
     // rendering and ray-casting point-in-polygon checks align accurately.
     polygon = obj.polygon.map((vertex) => {
       if (!isFiniteNumber(vertex.x) || !isFiniteNumber(vertex.y)) {
-        throw new Error(`Invalid polygon vertex on Tiled private zone "${name}".`);
+        throw new Error(`Invalid polygon vertex on Tiled private zone "${zoneId}".`);
       }
       return {
         x: obj.x + vertex.x,
@@ -210,10 +280,42 @@ function parsePrivateZone(obj: TiledObject): PrivateZone {
 
   return {
     id: obj.id,
-    name,
+    name: zoneId,
+    zoneId,
     label,
+    kind,
+    capacity,
+    themeKey,
+    ...(doorCollider ? { doorCollider } : {}),
     polygon,
-    bounds: computePolygonBounds(obj.id, name, polygon),
+    bounds: computePolygonBounds(obj.id, zoneId, polygon),
+  };
+}
+
+function parseInteractableSeat(obj: TiledObject): InteractableSeat | null {
+  if (!isFiniteNumber(obj.x) || !isFiniteNumber(obj.y)) {
+    return null;
+  }
+  const id =
+    getStringProperty(obj.properties, 'seatId') ??
+    (obj.name && obj.name.trim().length > 0 ? obj.name.trim() : `seat_${obj.id}`);
+  const label = getStringProperty(obj.properties, 'label') ?? id;
+  const rawKind = getStringProperty(obj.properties, 'kind');
+  const kind: InteractableSeatKind =
+    rawKind === 'chair' || rawKind === 'sofa' || rawKind === 'bench' ? rawKind : 'chair';
+  const rawFacing = getStringProperty(obj.properties, 'facing');
+  const facing: FacingDirection =
+    rawFacing === 'up' || rawFacing === 'down' || rawFacing === 'left' || rawFacing === 'right'
+      ? rawFacing
+      : 'down';
+
+  return {
+    id,
+    label,
+    kind,
+    x: obj.x,
+    y: obj.y,
+    facing,
   };
 }
 
@@ -225,9 +327,29 @@ export function parseTiledMap(raw: unknown): ParsedFloorplan {
   const widthPx = map.width * map.tilewidth;
   const heightPx = map.height * map.tileheight;
 
-  const floors = getObjectLayer(map, 'floor').map((obj) => parseRectObject(obj, 'floor'));
-  const walls = getObjectLayer(map, 'walls').map((obj) => parseRectObject(obj, 'wall'));
-  const privateZones = getObjectLayer(map, 'private_zones').map(parsePrivateZone);
+  const floors = getObjectLayer(map, ['floor']).map((obj) => parseRectObject(obj, 'floor'));
+  const walls = getObjectLayer(map, ['walls']).map((obj) => parseRectObject(obj, 'wall'));
+  const doors: DoorCollider[] = getObjectLayer(map, ['doors']).map((obj) =>
+    parseRectObject(obj, 'door'),
+  );
+  const doorByName = new Map<string, DoorCollider>();
+  for (const door of doors) {
+    doorByName.set(door.name, door);
+  }
+
+  const privateZones = getObjectLayer(map, ['private_zones', 'zones']).map((obj) =>
+    parsePrivateZone(obj, doorByName),
+  );
+  const interactables = getObjectLayer(map, ['interactables'])
+    .map(parseInteractableSeat)
+    .filter((seat): seat is InteractableSeat => seat !== null);
+
+  const rawSpawnX = getProp(map.properties, 'spawnX');
+  const rawSpawnY = getProp(map.properties, 'spawnY');
+  const defaultSpawn: WorldPoint2D = {
+    x: isFiniteNumber(rawSpawnX) ? rawSpawnX : widthPx / 2,
+    y: isFiniteNumber(rawSpawnY) ? rawSpawnY : heightPx / 2,
+  };
 
   return {
     widthPx,
@@ -236,11 +358,10 @@ export function parseTiledMap(raw: unknown): ParsedFloorplan {
     tileHeightPx: map.tileheight,
     floors,
     walls,
+    doors,
     privateZones,
-    defaultSpawn: {
-      x: widthPx / 2,
-      y: heightPx / 2,
-    },
+    interactables,
+    defaultSpawn,
   };
 }
 

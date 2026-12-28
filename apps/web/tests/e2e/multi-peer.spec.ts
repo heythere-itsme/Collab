@@ -64,16 +64,14 @@ test.describe('Collab Office multi-peer E2E', () => {
     await expect(peerA.getByText('1 peer')).toBeVisible({ timeout: 15_000 });
     await expect(peerB.getByText('1 peer')).toBeVisible({ timeout: 15_000 });
 
-    // Move Alice toward Focus Booth A (NW corner) to verify movement updates.
-    await peerA.keyboard.down('KeyA');
-    await peerA.keyboard.down('KeyW');
-    await peerA.waitForTimeout(1600);
-    await peerA.keyboard.up('KeyA');
-    await peerA.keyboard.up('KeyW');
+    // Move Alice into Private Vault A via minimap waypoint so isolation is deterministic.
+    await peerA.getByRole('button', { name: /Private Vault A/i }).click();
 
-    // Open proximity chat on both tabs; send message while Bob stays in Open Floor.
-    await peerA.getByRole('button', { name: 'Chat' }).click();
-    await peerB.getByRole('button', { name: 'Chat' }).click();
+    // Open ChatHub on both tabs, switch to Private channel, and verify strict isolation.
+    await peerA.getByRole('button', { name: /Open chat hub/i }).click();
+    await peerA.getByRole('tab', { name: /Private/i }).click();
+    await peerB.getByRole('button', { name: /Open chat hub/i }).click();
+    await peerB.getByRole('tab', { name: /Private/i }).click();
     await peerA.getByLabel('Chat message').fill('booth-only-secret');
     await peerA.getByRole('button', { name: 'Send' }).click();
 
