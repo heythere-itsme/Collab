@@ -1,0 +1,28 @@
+/**
+ * @fileoverview CSS custom property definitions matching `colors.config.ts`.
+ * @see Step 1.1 — Monorepo scaffold, typed configs, and shared schemas
+ */
+
+:root {
+  --color-canvas-bg: #0f172a;
+  --color-avatar-local: #38bdf8;
+  --color-avatar-remote: #a78bfa;
+  --color-wall-fill: #334155;
+  --color-zone-highlight: #22c55e;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  background-color: var(--color-canvas-bg);
+  color: #f8fafc;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
