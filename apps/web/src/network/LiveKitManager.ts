@@ -5,6 +5,7 @@
  * @module @collab/web/network/LiveKitManager
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
+ * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
  */
 
 import {
@@ -157,6 +158,10 @@ export class LiveKitManager {
         await room.localParticipant.setMicrophoneEnabled(true);
         store.setMuted(false);
         store.setListenOnly(false);
+        const micPub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+        if (micPub?.track?.mediaStreamTrack) {
+          spatialAudioEngine.attachLocalTrack(micPub.track.mediaStreamTrack);
+        }
       } catch (micError) {
         if (isNotAllowedError(micError)) {
           store.setMuted(true);
@@ -192,6 +197,15 @@ export class LiveKitManager {
     const nextMuted = !store.isMuted;
     await this.room.localParticipant.setMicrophoneEnabled(!nextMuted);
     store.setMuted(nextMuted);
+
+    if (nextMuted) {
+      spatialAudioEngine.detachLocalTrack();
+    } else {
+      const micPub = this.room.localParticipant.getTrackPublication(Track.Source.Microphone);
+      if (micPub?.track?.mediaStreamTrack) {
+        spatialAudioEngine.attachLocalTrack(micPub.track.mediaStreamTrack);
+      }
+    }
   }
 
   /**
@@ -201,6 +215,7 @@ export class LiveKitManager {
   async leave(): Promise<void> {
     this.stopBroadcastLoop();
     socketClient.disconnect();
+    spatialAudioEngine.detachLocalTrack();
     spatialAudioEngine.clearPeers();
 
     if (this.room) {
@@ -278,6 +293,7 @@ export class LiveKitManager {
 
     room.on(RoomEvent.Disconnected, () => {
       this.stopBroadcastLoop();
+      spatialAudioEngine.detachLocalTrack();
       spatialAudioEngine.clearPeers();
       useRoomStore.getState().resetSession();
     });

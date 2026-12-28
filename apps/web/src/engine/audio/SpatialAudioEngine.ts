@@ -6,6 +6,7 @@
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
  * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
+ * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
  */
 
 import { PHYSICS_CONFIG } from '../../config/physics.config';
@@ -19,6 +20,9 @@ import {
   type PeerAudioGraphFactories,
   type WorldPoint2D,
 } from './PeerAudioGraph';
+import { VadMeter, type VadSample } from './VadMeter';
+
+const SILENT_VAD: VadSample = { rms: 0, fftEnergy: 0, level: 0, isSpeaking: false };
 
 const LISTENER_ENTITY_ID = '__listener__';
 
@@ -65,6 +69,9 @@ export class SpatialAudioEngine {
   private occlusionWalls: readonly WorldRect[] = [];
   private readonly peers = new Map<string, PeerAudioGraph>();
   private readonly peerPositions = new Map<string, WorldPoint2D>();
+  private localSourceNode: MediaStreamAudioSourceNode | null = null;
+  private localVadMeter: VadMeter | null = null;
+  private localTrackId: string | null = null;
   private listenerPosition: WorldPoint2D = { x: 0, y: 0 };
   private listenerZone: string | null = null;
   private masterGain = 1;
@@ -349,9 +356,63 @@ export class SpatialAudioEngine {
   }
 
   /**
+   * Attaches the local microphone track to a silent `AnalyserNode` side-tap
+   * (never routed to `destination` to prevent local echo/feedback).
+   */
+  attachLocalTrack(track: MediaStreamTrack): void {
+    if (this.localTrackId === track.id && this.localVadMeter) {
+      return;
+    }
+    this.detachLocalTrack();
+
+    const context = this.ensureContext();
+    const createStream =
+      this.factories.createMediaStream ?? ((t: MediaStreamTrack) => new MediaStream([t]));
+    const stream = createStream(track);
+    const source = context.createMediaStreamSource(stream);
+    const meter = new VadMeter(context);
+    source.connect(meter.node);
+
+    this.localSourceNode = source;
+    this.localVadMeter = meter;
+    this.localTrackId = track.id;
+  }
+
+  /**
+   * Disconnects the local microphone VAD side-tap.
+   */
+  detachLocalTrack(): void {
+    if (this.localSourceNode) {
+      this.localSourceNode.disconnect();
+      this.localSourceNode = null;
+    }
+    if (this.localVadMeter) {
+      this.localVadMeter.dispose();
+      this.localVadMeter = null;
+    }
+    this.localTrackId = null;
+  }
+
+  /**
+   * Returns the latest VAD reading for the local avatar microphone.
+   */
+  sampleLocalVad(): VadSample {
+    return this.localVadMeter ? this.localVadMeter.sample() : SILENT_VAD;
+  }
+
+  /**
+   * Returns the latest VAD reading for a remote peer's audio track.
+   */
+  samplePeerVad(peerId: string): VadSample {
+    const graph = this.peers.get(peerId);
+    return graph ? graph.sampleVad() : SILENT_VAD;
+  }
+
+  /**
    * Fully tears down all peer audio graphs and closes the underlying `AudioContext`.
    */
   async dispose(): Promise<void> {
+    this.detachLocalTrack();
     this.clearPeers();
 
     if (this.context) {

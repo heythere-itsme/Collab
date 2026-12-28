@@ -6,9 +6,11 @@
  * @module @collab/web/engine/audio/PeerAudioGraph
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
  * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
+ * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
  */
 
 import { PHYSICS_CONFIG } from '../../config/physics.config';
+import { VadMeter, type VadSample } from './VadMeter';
 
 /** Exponential smoothing time constant for panner position updates (unit: seconds). */
 export const POSITION_SMOOTHING_TIME_CONSTANT_S = 0.03;
@@ -75,6 +77,7 @@ export class PeerAudioGraph {
   private readonly stream: MediaStream;
   private readonly audioElement: HTMLAudioElement | null;
   private readonly sourceNode: MediaStreamAudioSourceNode;
+  private readonly vadMeter: VadMeter;
   private readonly filterNode: BiquadFilterNode;
   private readonly pannerNode: PannerNode;
   private readonly gainNode: GainNode;
@@ -115,6 +118,11 @@ export class PeerAudioGraph {
     }
 
     this.sourceNode = this.context.createMediaStreamSource(this.stream);
+
+    // Side-tap the raw peer source into a dedicated AnalyserNode for VAD rings.
+    // Never connect the analyser to `destination` (avoids bypassing spatialization).
+    this.vadMeter = new VadMeter(this.context);
+    this.sourceNode.connect(this.vadMeter.node);
 
     this.occluded = options.initialOccluded ?? false;
     this.filterNode = this.context.createBiquadFilter();
@@ -228,6 +236,13 @@ export class PeerAudioGraph {
   }
 
   /**
+   * Samples this peer's pre-allocated VAD analyser buffer for speaking-ring rendering.
+   */
+  sampleVad(): VadSample {
+    return this.vadMeter.sample();
+  }
+
+  /**
    * Disconnects every Web Audio node and tears down the hidden muted `<audio>`
    * element so the browser can garbage-collect all media and DSP resources.
    */
@@ -238,6 +253,7 @@ export class PeerAudioGraph {
     this.disposed = true;
 
     this.sourceNode.disconnect();
+    this.vadMeter.dispose();
     this.filterNode.disconnect();
     this.pannerNode.disconnect();
     this.gainNode.disconnect();

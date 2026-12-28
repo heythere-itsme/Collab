@@ -1,12 +1,13 @@
 /**
  * @fileoverview Manages the PixiJS v8 `Application` lifecycle, Tiled floorplan
- * rendering (grid, floors, walls, private zones), local/remote avatar circles,
- * and split-axis AABB wall-sliding movement loop.
+ * rendering (grid, floors, walls, private zones), manifest-driven `AvatarSprite`
+ * instances with exponential damping and VAD rings, and split-axis collisions.
  * @module @collab/web/engine/canvas/StageManager
  * @see Step 1.2 — PixiJS v8 stage initialization and delta-time local movement
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
  * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
+ * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
  */
 
 import { Application, Container, Graphics, Text, type Ticker } from 'pixi.js';
@@ -18,6 +19,11 @@ import { spatialAudioEngine } from '../audio/SpatialAudioEngine';
 import { CollisionSystem } from '../physics/CollisionSystem';
 import { loadTiledMap, type ParsedFloorplan } from '../physics/TiledMapParser';
 import { ZoneManager } from '../physics/ZoneManager';
+import {
+  AvatarSprite,
+  loadAvatarTextures,
+  type AvatarTextureSet,
+} from './AvatarSprite';
 import { InputController } from './InputController';
 
 /** Spacing between rendered world grid lines (unit: pixels). */
@@ -57,8 +63,9 @@ export class StageManager {
   private gridGraphics: Graphics | null = null;
   private mapLayer: Container | null = null;
   private remoteLayer: Container | null = null;
-  private readonly remoteAvatars = new Map<string, Graphics>();
-  private avatarGraphics: Graphics | null = null;
+  private readonly remoteAvatars = new Map<string, AvatarSprite>();
+  private localAvatar: AvatarSprite | null = null;
+  private remoteTextures: AvatarTextureSet | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private collisionSystem: CollisionSystem | null = null;
   private zoneManager: ZoneManager | null = null;
@@ -73,7 +80,7 @@ export class StageManager {
   private avatarY = 0;
 
   private readonly handleTick = (ticker: Ticker): void => {
-    if (this.destroyed || !this.avatarGraphics || !this.app) {
+    if (this.destroyed || !this.localAvatar || !this.app) {
       return;
     }
 
@@ -112,9 +119,20 @@ export class StageManager {
       if (nextX !== this.avatarX || nextY !== this.avatarY) {
         this.avatarX = nextX;
         this.avatarY = nextY;
-        this.avatarGraphics.position.set(this.avatarX, this.avatarY);
+        this.localAvatar.setTargetPosition(this.avatarX, this.avatarY);
         this.onPositionChange?.(this.avatarX, this.avatarY);
       }
+    }
+
+    // Update local avatar walk-cycle animation and live VAD ring.
+    const localVad = spatialAudioEngine.sampleLocalVad();
+    this.localAvatar.update(dt, localVad.level, localVad.isSpeaking);
+
+    // Smoothly interpolate all 20Hz remote peers to 60fps+ with exponential damping
+    // and update each peer's VAD speaking ring using pre-allocated buffers.
+    for (const [peerId, avatar] of this.remoteAvatars) {
+      const peerVad = spatialAudioEngine.samplePeerVad(peerId);
+      avatar.update(dt, peerVad.level, peerVad.isSpeaking);
     }
 
     // Always tick zone debounce even when stationary so leaving a booth commits cleanly.
@@ -157,18 +175,18 @@ export class StageManager {
       return;
     }
 
-    let floorplan: ParsedFloorplan | null = null;
-    try {
-      floorplan = await loadTiledMap(ASSETS_MANIFEST.tilemaps.officeFloor.path);
-    } catch {
-      // Fall back to an open unbounded grid when running without the map asset.
-      floorplan = null;
-    }
+    const [floorplan, localTextures, remoteTextures] = await Promise.all([
+      loadTiledMap(ASSETS_MANIFEST.tilemaps.officeFloor.path).catch(() => null),
+      loadAvatarTextures(true),
+      loadAvatarTextures(false),
+    ]);
 
     if (this.destroyed || shouldAbort()) {
       app.destroy(true, { children: true });
       return;
     }
+
+    this.remoteTextures = remoteTextures;
 
     this.app = app;
     container.appendChild(app.canvas);
@@ -209,12 +227,13 @@ export class StageManager {
     this.remoteLayer = new Container();
     app.stage.addChild(this.remoteLayer);
 
-    this.avatarGraphics = new Graphics();
-    this.avatarGraphics
-      .circle(0, 0, PHYSICS_CONFIG.avatarRadius)
-      .fill({ color: COLORS.avatarLocal.hex });
-    this.avatarGraphics.position.set(this.avatarX, this.avatarY);
-    app.stage.addChild(this.avatarGraphics);
+    this.localAvatar = new AvatarSprite({
+      isLocal: true,
+      textures: localTextures,
+      initialX: this.avatarX,
+      initialY: this.avatarY,
+    });
+    app.stage.addChild(this.localAvatar.view);
 
     this.onPositionChange?.(this.avatarX, this.avatarY);
     const initialZone = spatialAudioEngine.getListenerZone();
@@ -324,7 +343,8 @@ export class StageManager {
   }
 
   /**
-   * Synchronizes rendered remote avatar circles with the latest room peer map.
+   * Synchronizes rendered remote `AvatarSprite` targets with the latest room peer map.
+   * Positions are exponentially damped to 60fps+ inside `handleTick` (or snapped if > 250px).
    */
   syncRemotePeers(peers: Record<string, RemotePeerState>): void {
     const layer = this.remoteLayer;
@@ -332,27 +352,30 @@ export class StageManager {
       return;
     }
 
-    // Remove disconnected avatars and destroy their GPU geometry.
-    for (const [peerId, graphic] of this.remoteAvatars) {
+    // Remove disconnected avatars and destroy their owned display objects.
+    for (const [peerId, avatar] of this.remoteAvatars) {
       if (!(peerId in peers)) {
-        layer.removeChild(graphic);
-        graphic.destroy();
+        layer.removeChild(avatar.view);
+        avatar.destroy();
         this.remoteAvatars.delete(peerId);
       }
     }
 
-    // Create or reposition active remote peer avatar circles.
+    // Create or update target positions for active remote peers.
     for (const peer of Object.values(peers)) {
-      let graphic = this.remoteAvatars.get(peer.userId);
-      if (!graphic) {
-        graphic = new Graphics();
-        graphic
-          .circle(0, 0, PHYSICS_CONFIG.avatarRadius)
-          .fill({ color: COLORS.avatarRemote.hex });
-        layer.addChild(graphic);
-        this.remoteAvatars.set(peer.userId, graphic);
+      let avatar = this.remoteAvatars.get(peer.userId);
+      if (!avatar) {
+        avatar = new AvatarSprite({
+          isLocal: false,
+          textures: this.remoteTextures,
+          initialX: peer.x,
+          initialY: peer.y,
+        });
+        layer.addChild(avatar.view);
+        this.remoteAvatars.set(peer.userId, avatar);
+      } else {
+        avatar.setTargetPosition(peer.x, peer.y);
       }
-      graphic.position.set(peer.x, peer.y);
     }
   }
 
@@ -377,9 +400,22 @@ export class StageManager {
       this.resizeObserver = null;
     }
 
+    if (this.remoteLayer) {
+      this.remoteLayer.removeChildren();
+    }
+    for (const avatar of this.remoteAvatars.values()) {
+      avatar.destroy();
+    }
     this.remoteAvatars.clear();
     this.remoteLayer = null;
     this.mapLayer = null;
+    this.remoteTextures = null;
+
+    if (this.localAvatar) {
+      this.app?.stage.removeChild(this.localAvatar.view);
+      this.localAvatar.destroy();
+      this.localAvatar = null;
+    }
 
     if (this.app) {
       this.app.ticker.remove(this.handleTick);
@@ -388,7 +424,6 @@ export class StageManager {
     }
 
     this.gridGraphics = null;
-    this.avatarGraphics = null;
     this.onPositionChange = null;
     this.onZoneChange = null;
   }
