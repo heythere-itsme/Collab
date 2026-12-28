@@ -6,6 +6,7 @@
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
+ * @see Step 3.2 — AudioContext autoplay recovery, ICE restarts, and ghost cleanup
  */
 
 import type { ChatMessage } from '@collab/shared';
@@ -48,7 +49,7 @@ export interface RemoteScreenShareState {
 }
 
 /** Connection lifecycle states for the collaborative room session. */
-export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'error';
+export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 
 /** Synchronized state for a remote participant rendered on the canvas stage. */
 export interface RemotePeerState {
@@ -68,6 +69,7 @@ export interface RoomStoreState {
   connectionStatus: ConnectionStatus;
   isMuted: boolean;
   listenOnly: boolean;
+  audioBlocked: boolean;
   error: string | null;
   localPosition: { readonly x: number; readonly y: number };
   localZoneName: string | null;
@@ -91,6 +93,7 @@ export interface RoomStoreState {
   setConnectionStatus: (status: ConnectionStatus, error?: string | null) => void;
   setMuted: (muted: boolean) => void;
   setListenOnly: (listenOnly: boolean) => void;
+  setAudioBlocked: (blocked: boolean) => void;
   setLocalPosition: (x: number, y: number) => void;
   setLocalZone: (zoneName: string | null, zoneLabel: string | null) => void;
   setPeerZone: (peerId: string, zoneName: string | null) => void;
@@ -107,6 +110,9 @@ export interface RoomStoreState {
   appendChatMessage: (message: ChatMessage) => void;
   setChatError: (error: string | null) => void;
   upsertRemotePeer: (peer: Omit<RemotePeerState, 'lastSeq' | 'lastTs'> & { lastSeq?: number; lastTs?: number }) => void;
+  replaceRemotePeers: (
+    peers: readonly (Omit<RemotePeerState, 'lastSeq' | 'lastTs'> & { lastSeq?: number; lastTs?: number })[],
+  ) => string[];
   applyRemotePosition: (userId: string, x: number, y: number, seq: number, ts: number) => boolean;
   removeRemotePeer: (userId: string) => void;
   resetSession: () => void;
@@ -128,6 +134,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   connectionStatus: 'idle',
   isMuted: false,
   listenOnly: false,
+  audioBlocked: false,
   error: null,
   localPosition: { x: 0, y: 0 },
   localZoneName: null,
@@ -151,6 +158,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   setConnectionStatus: (connectionStatus, error = null) => set({ connectionStatus, error }),
   setMuted: (isMuted) => set({ isMuted }),
   setListenOnly: (listenOnly) => set({ listenOnly }),
+  setAudioBlocked: (audioBlocked) => set({ audioBlocked }),
   setLocalPosition: (x, y) => set({ localPosition: { x, y } }),
   setLocalZone: (localZoneName, localZoneLabel) => set({ localZoneName, localZoneLabel }),
   setPeerZone: (peerId, zoneName) =>
@@ -243,6 +251,51 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
       };
     }),
 
+  replaceRemotePeers: (peers) => {
+    const state = get();
+    const nextPeers: Record<string, RemotePeerState> = {};
+    const nextZones: Record<string, string | null> = {};
+    const nextShares: Record<string, RemoteScreenShareState> = {};
+    const seen = new Set<string>();
+
+    for (const peer of peers) {
+      if (peer.userId === state.identity || seen.has(peer.userId)) {
+        continue;
+      }
+      seen.add(peer.userId);
+      const existing = state.remotePeers[peer.userId];
+      nextPeers[peer.userId] = {
+        userId: peer.userId,
+        displayName: peer.displayName,
+        x: existing && existing.lastSeq >= 0 ? existing.x : peer.x,
+        y: existing && existing.lastSeq >= 0 ? existing.y : peer.y,
+        lastSeq: existing ? existing.lastSeq : (peer.lastSeq ?? -1),
+        lastTs: existing ? existing.lastTs : (peer.lastTs ?? Date.now()),
+      };
+      if (peer.userId in state.peerZones) {
+        nextZones[peer.userId] = state.peerZones[peer.userId] ?? null;
+      }
+      const existingShare = state.remoteScreenShares[peer.userId];
+      if (existingShare) {
+        nextShares[peer.userId] = existingShare;
+      }
+    }
+
+    const removedIds: string[] = [];
+    for (const oldId of Object.keys(state.remotePeers)) {
+      if (!seen.has(oldId)) {
+        removedIds.push(oldId);
+      }
+    }
+
+    set({
+      remotePeers: nextPeers,
+      peerZones: nextZones,
+      remoteScreenShares: nextShares,
+    });
+    return removedIds;
+  },
+
   applyRemotePosition: (userId, x, y, seq, ts) => {
     const state = get();
     if (userId === state.identity) {
@@ -300,6 +353,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
       connectionStatus: 'idle',
       isMuted: false,
       listenOnly: false,
+      audioBlocked: false,
       error: null,
       isScreenSharing: false,
       screenShareNotice: null,

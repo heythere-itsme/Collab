@@ -6,6 +6,7 @@
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
+ * @see Step 3.2 — AudioContext autoplay recovery, ICE restarts, and ghost cleanup
  */
 
 import type { ReactElement } from 'react';
@@ -17,6 +18,7 @@ import { useRoomStore } from '../store/useRoomStore';
  */
 export function BasicHud(): ReactElement {
   const roomName = useRoomStore((s) => s.roomName);
+  const connectionStatus = useRoomStore((s) => s.connectionStatus);
   const isMuted = useRoomStore((s) => s.isMuted);
   const listenOnly = useRoomStore((s) => s.listenOnly);
   const isScreenSharing = useRoomStore((s) => s.isScreenSharing);
@@ -42,6 +44,11 @@ export function BasicHud(): ReactElement {
     <div className="fixed top-3 right-3 z-20 flex flex-col items-end gap-2">
       <div className="flex items-center gap-2 rounded-xl border border-wall-fill/80 bg-canvas-bg/80 px-3 py-2 text-xs text-slate-100 shadow-xl backdrop-blur-md">
         <span className="font-semibold text-avatar-local">{roomName}</span>
+        {connectionStatus === 'reconnecting' && (
+          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+            Reconnecting...
+          </span>
+        )}
         <span className="text-avatar-remote">
           {peerCount} {peerCount === 1 ? 'peer' : 'peers'}
         </span>

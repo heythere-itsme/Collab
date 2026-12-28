@@ -18,7 +18,7 @@ import {
 import { pathToFileURL } from 'node:url';
 import { loadEnv, type ServerEnv } from './config/env.js';
 import { tokenRoute } from './routes/token.route.js';
-import { attachRoomSocketServer } from './sockets/room.socket.js';
+import { attachRoomSocketServer, type RoomSocketOptions } from './sockets/room.socket.js';
 import type { ChatSocketOptions } from './sockets/chat.socket.js';
 
 /** Default HTTP/WebSocket listen port for local development (unit: TCP port number). */
@@ -38,6 +38,7 @@ export function parseRoomEvent(payload: unknown): RoomEvent {
 export async function buildServer(
   env: ServerEnv,
   chatOptions?: ChatSocketOptions,
+  roomOptions?: Omit<RoomSocketOptions, 'corsOrigins' | 'chat'>,
 ): Promise<FastifyInstance> {
   const app = Fastify({
     logger: env.NODE_ENV !== 'test',
@@ -91,12 +92,11 @@ export async function buildServer(
 
   await app.register(tokenRoute, { env });
 
-  attachRoomSocketServer(
-    app.server,
-    chatOptions
-      ? { corsOrigins: env.CORS_ORIGINS, chat: chatOptions }
-      : { corsOrigins: env.CORS_ORIGINS },
-  );
+  attachRoomSocketServer(app.server, {
+    corsOrigins: env.CORS_ORIGINS,
+    ...(chatOptions ? { chat: chatOptions } : {}),
+    ...roomOptions,
+  });
 
   return app;
 }

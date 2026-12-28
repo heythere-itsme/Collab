@@ -9,7 +9,14 @@
  * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
+ * @see Step 3.2 — AudioContext autoplay recovery, ICE restarts, and ghost cleanup
  */
+
+/** Extended AudioContext state including iOS Safari's non-standard `'interrupted'`. */
+export type ExtendedAudioContextState = AudioContextState | 'interrupted';
+
+/** Listener invoked whenever the underlying `AudioContext` state changes. */
+export type AudioStateListener = (state: ExtendedAudioContextState) => void;
 
 import { PHYSICS_CONFIG } from '../../config/physics.config';
 import { isLineOfSightOccluded } from '../physics/RaycastOcclusion';
@@ -67,6 +74,8 @@ export class SpatialAudioEngine {
   private readonly factories: PeerAudioGraphFactories;
 
   private context: AudioContext | null = null;
+  private contextStateListener: (() => void) | null = null;
+  private readonly audioStateListeners = new Set<AudioStateListener>();
   private zoneManager: ZoneManager | null = null;
   private occlusionWalls: readonly WorldRect[] = [];
   private readonly peers = new Map<string, PeerAudioGraph>();
@@ -94,13 +103,55 @@ export class SpatialAudioEngine {
   }
 
   /**
-   * Lazily creates the `AudioContext` and attempts to resume it if suspended.
-   * Call during a user gesture (e.g. clicking Join) to satisfy autoplay policies.
+   * Returns the current `AudioContext` state (including iOS Safari `'interrupted'`),
+   * or `null` if no context has been created yet.
+   */
+  getContextState(): ExtendedAudioContextState | null {
+    if (!this.context) {
+      return null;
+    }
+    return this.context.state as ExtendedAudioContextState;
+  }
+
+  /**
+   * Returns `true` when the active `AudioContext` is blocked by autoplay policy
+   * (`'suspended'`) or interrupted by the OS (iOS Safari `'interrupted'`).
+   */
+  isAudioBlocked(): boolean {
+    const state = this.getContextState();
+    return state === 'suspended' || state === 'interrupted';
+  }
+
+  /**
+   * Subscribes to `AudioContext` state transitions so UI banners can prompt
+   * for a user gesture immediately when audio becomes suspended or interrupted.
+   */
+  onStateChange(listener: AudioStateListener): () => void {
+    this.audioStateListeners.add(listener);
+    if (this.context) {
+      listener(this.context.state as ExtendedAudioContextState);
+    }
+    return () => {
+      this.audioStateListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Lazily creates the `AudioContext` and attempts to resume it if suspended
+   * or interrupted (iOS Safari). Call during a user gesture to satisfy autoplay.
    */
   async unlock(): Promise<void> {
     const context = this.ensureContext();
-    if (context.state === 'suspended') {
+    const state = context.state as ExtendedAudioContextState;
+    if (state === 'suspended' || state === 'interrupted') {
       await context.resume();
+    }
+    this.emitAudioState(context.state as ExtendedAudioContextState);
+  }
+
+  private emitAudioState(state: ExtendedAudioContextState): void {
+    for (const listener of this.audioStateListeners) {
+      listener(state);
     }
   }
 
@@ -444,8 +495,13 @@ export class SpatialAudioEngine {
 
     if (this.context) {
       const ctx = this.context;
+      if (this.contextStateListener && typeof ctx.removeEventListener === 'function') {
+        ctx.removeEventListener('statechange', this.contextStateListener);
+      }
+      this.contextStateListener = null;
       this.context = null;
       await ctx.close();
+      this.emitAudioState('closed');
     }
   }
 
@@ -456,6 +512,16 @@ export class SpatialAudioEngine {
 
     const context = this.createAudioContext();
     this.context = context;
+
+    // Track browser autoplay suspension and iOS Safari `'interrupted'` events
+    // (e.g. phone calls, Siri, background tab switches).
+    this.contextStateListener = () => {
+      this.emitAudioState(context.state as ExtendedAudioContextState);
+    };
+    if (typeof context.addEventListener === 'function') {
+      context.addEventListener('statechange', this.contextStateListener);
+    }
+    this.emitAudioState(context.state as ExtendedAudioContextState);
 
     const listener = context.listener;
     // Align listener orientation with the 2D canvas looking toward -Z (canvas up)

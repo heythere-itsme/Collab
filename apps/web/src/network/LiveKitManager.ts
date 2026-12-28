@@ -7,6 +7,7 @@
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
  * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
+ * @see Step 3.2 — AudioContext autoplay recovery, ICE restarts, and ghost cleanup
  */
 
 import {
@@ -118,6 +119,7 @@ interface TokenApiResponse {
 export class LiveKitManager {
   private room: Room | null = null;
   private broadcastTimer: number | null = null;
+  private audioStateUnsubscribe: (() => void) | null = null;
   private screenShareTrack: MediaStreamTrack | null = null;
   private readonly handleScreenTrackEnded = (): void => {
     // WHY: Chromium/Safari's native floating "Stop sharing" control ends the
@@ -139,10 +141,16 @@ export class LiveKitManager {
     // Trigger AudioContext resume synchronously within the user gesture stack
     // before any `await` so Chromium permits spatialized Web Audio playback.
     void spatialAudioEngine.unlock().catch(() => {
-      // Errors surface later when attaching tracks if Web Audio is unavailable.
+      // Errors surface via `AudioResumeBanner` if browser blocks autoplay.
     });
 
     await this.leave();
+
+    this.audioStateUnsubscribe = spatialAudioEngine.onStateChange((state) => {
+      useRoomStore
+        .getState()
+        .setAudioBlocked(state === 'suspended' || state === 'interrupted');
+    });
 
     const store = useRoomStore.getState();
     const sanitizedRoom = roomName.trim();
@@ -215,6 +223,20 @@ export class LiveKitManager {
       await this.leave();
       useRoomStore.getState().setConnectionStatus('error', message);
     }
+  }
+
+  /**
+   * Invokes LiveKit `room.startAudio()` inside a user gesture handler to
+   * recover blocked media playback alongside `AudioContext.resume()`.
+   */
+  async startAudio(): Promise<void> {
+    if (!this.room) {
+      return;
+    }
+    await this.room.startAudio();
+    useRoomStore
+      .getState()
+      .setAudioBlocked(spatialAudioEngine.isAudioBlocked() || !this.room.canPlaybackAudio);
   }
 
   /**
@@ -306,6 +328,10 @@ export class LiveKitManager {
   async leave(): Promise<void> {
     this.stopBroadcastLoop();
     this.detachScreenTrackEnded();
+    if (this.audioStateUnsubscribe) {
+      this.audioStateUnsubscribe();
+      this.audioStateUnsubscribe = null;
+    }
     socketClient.disconnect();
     spatialAudioEngine.detachLocalTrack();
     spatialAudioEngine.clearPeers();
@@ -412,9 +438,52 @@ export class LiveKitManager {
       }
     });
 
+    // Reconnection state machine (LiveKit ICE restart + Socket.IO resync):
+    // 1. Reconnecting: keep rendered stage alive and surface subtle HUD status.
+    // 2. Reconnected: reconcile remote peers against LiveKit's authoritative
+    //    participant list (purging ghosts), force-broadcast our coordinates,
+    //    trigger Socket.IO snapshot resync, and re-check audio autoplay state.
+    room.on(RoomEvent.Reconnecting, () => {
+      useRoomStore.getState().setConnectionStatus('reconnecting', null);
+    });
+
+    room.on(RoomEvent.Reconnected, () => {
+      const store = useRoomStore.getState();
+      store.setConnectionStatus('connected', null);
+
+      const livePeers = Array.from(room.remoteParticipants.values()).map((participant) => ({
+        userId: participant.identity,
+        displayName: participant.name || participant.identity,
+        x: store.remotePeers[participant.identity]?.x ?? 0,
+        y: store.remotePeers[participant.identity]?.y ?? 0,
+      }));
+      const removedIds = store.replaceRemotePeers(livePeers);
+      for (const removedId of removedIds) {
+        spatialAudioEngine.removePeer(removedId);
+      }
+
+      // Force immediate position packet on next tick so peers re-acquire us.
+      this.lastSentX = Number.NaN;
+      this.lastSentY = Number.NaN;
+      void this.sendPositionTick();
+
+      socketClient.requestResync();
+      store.setAudioBlocked(spatialAudioEngine.isAudioBlocked() || !room.canPlaybackAudio);
+    });
+
+    room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+      useRoomStore
+        .getState()
+        .setAudioBlocked(spatialAudioEngine.isAudioBlocked() || !room.canPlaybackAudio);
+    });
+
     room.on(RoomEvent.Disconnected, () => {
       this.stopBroadcastLoop();
       this.detachScreenTrackEnded();
+      if (this.audioStateUnsubscribe) {
+        this.audioStateUnsubscribe();
+        this.audioStateUnsubscribe = null;
+      }
       spatialAudioEngine.detachLocalTrack();
       spatialAudioEngine.clearPeers();
       useRoomStore.getState().resetSession();
