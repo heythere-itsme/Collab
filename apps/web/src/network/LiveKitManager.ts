@@ -8,6 +8,7 @@
  * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  * @see Step 3.2 — AudioContext autoplay recovery, ICE restarts, and ghost cleanup
+ * @see Step 3.3 — Padded viewport culling and throttled FPS/RTT telemetry HUD
  */
 
 import {
@@ -223,6 +224,39 @@ export class LiveKitManager {
       await this.leave();
       useRoomStore.getState().setConnectionStatus('error', message);
     }
+  }
+
+  /**
+   * Queries WebRTC `RTCPeerConnection.getStats()` from LiveKit's active
+   * subscriber (or publisher) transport for throttled 1Hz telemetry polling.
+   */
+  async getPeerConnectionStats(): Promise<RTCStatsReport | null> {
+    if (!this.room) {
+      return null;
+    }
+
+    const engine = (
+      this.room as unknown as {
+        engine?: {
+          pcManager?: {
+            subscriber?: { getStats?: () => Promise<RTCStatsReport> | undefined };
+            publisher?: { getStats?: () => Promise<RTCStatsReport> | undefined };
+          };
+        };
+      }
+    ).engine;
+
+    const subscriberStats = engine?.pcManager?.subscriber?.getStats?.();
+    if (subscriberStats) {
+      return subscriberStats;
+    }
+
+    const publisherStats = engine?.pcManager?.publisher?.getStats?.();
+    if (publisherStats) {
+      return publisherStats;
+    }
+
+    return null;
   }
 
   /**

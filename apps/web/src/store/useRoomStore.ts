@@ -79,6 +79,7 @@ export interface RoomStoreState {
   selectedSpeakerId: string;
   selectedAvatarPresetId: string;
   showAudioRadius: boolean;
+  showTelemetry: boolean;
   floorplan: ParsedFloorplan | null;
   emojiBursts: readonly EmojiBurstItem[];
   isScreenSharing: boolean;
@@ -101,6 +102,7 @@ export interface RoomStoreState {
   setSelectedSpeakerId: (deviceId: string) => void;
   setSelectedAvatarPresetId: (presetId: string) => void;
   toggleAudioRadius: () => void;
+  toggleTelemetry: () => void;
   setFloorplan: (floorplan: ParsedFloorplan | null) => void;
   triggerEmojiBurst: (emoji: string) => void;
   removeEmojiBurst: (id: string) => void;
@@ -144,6 +146,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   selectedSpeakerId: '',
   selectedAvatarPresetId: AVATAR_PRESETS[0]?.id ?? 'sky',
   showAudioRadius: false,
+  showTelemetry: false,
   floorplan: null,
   emojiBursts: [],
   isScreenSharing: false,
@@ -172,6 +175,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   setSelectedSpeakerId: (selectedSpeakerId) => set({ selectedSpeakerId }),
   setSelectedAvatarPresetId: (selectedAvatarPresetId) => set({ selectedAvatarPresetId }),
   toggleAudioRadius: () => set((state) => ({ showAudioRadius: !state.showAudioRadius })),
+  toggleTelemetry: () => set((state) => ({ showTelemetry: !state.showTelemetry })),
   setFloorplan: (floorplan) => set({ floorplan }),
   triggerEmojiBurst: (emoji) =>
     set((state) => {

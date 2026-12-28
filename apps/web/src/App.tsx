@@ -19,6 +19,7 @@ import { LobbyScreen } from './ui/LobbyScreen';
 import { MiniMap } from './ui/MiniMap';
 import { ProximityChatDrawer } from './ui/ProximityChatDrawer';
 import { ScreenSharePiP } from './ui/ScreenSharePiP';
+import { TelemetryHud } from './ui/TelemetryHud';
 
 /**
  * Renders the collaborative spatial office application.
@@ -40,6 +41,7 @@ export function App(): ReactElement {
           <EmojiBurst />
           <ProximityChatDrawer />
           <ScreenSharePiP />
+          <TelemetryHud />
         </>
       )}
     </div>

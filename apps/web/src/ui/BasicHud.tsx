@@ -24,9 +24,11 @@ export function BasicHud(): ReactElement {
   const isScreenSharing = useRoomStore((s) => s.isScreenSharing);
   const screenShareNotice = useRoomStore((s) => s.screenShareNotice);
   const showAudioRadius = useRoomStore((s) => s.showAudioRadius);
+  const showTelemetry = useRoomStore((s) => s.showTelemetry);
   const error = useRoomStore((s) => s.error);
   const peerCount = useRoomStore((s) => Object.keys(s.remotePeers).length);
   const toggleAudioRadius = useRoomStore((s) => s.toggleAudioRadius);
+  const toggleTelemetry = useRoomStore((s) => s.toggleTelemetry);
 
   const handleToggleMute = (): void => {
     void liveKitManager.toggleMute();
@@ -64,6 +66,19 @@ export function BasicHud(): ReactElement {
           }`}
         >
           Audio Radius
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleTelemetry}
+          aria-pressed={showTelemetry}
+          className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+            showTelemetry
+              ? 'border-avatar-local bg-avatar-local/20 text-avatar-local'
+              : 'border-wall-fill text-slate-300 hover:bg-wall-fill/50'
+          }`}
+        >
+          Telemetry
         </button>
 
         <button

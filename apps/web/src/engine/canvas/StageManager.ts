@@ -9,16 +9,23 @@
  * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
  * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
+ * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
+ * @see Step 3.3 — Padded viewport culling and throttled FPS/RTT telemetry HUD
  */
 
 import { Application, Container, Graphics, Text, type Ticker } from 'pixi.js';
 import { ASSETS_MANIFEST } from '../../config/assets.manifest';
 import { COLORS } from '../../config/colors.config';
 import { PHYSICS_CONFIG } from '../../config/physics.config';
+import {
+  registerCullingStatsProvider,
+  type CullingStats,
+} from '../../network/StatsCollector';
 import type { RemotePeerState } from '../../store/useRoomStore';
+import { telemetryCollector } from '../../ui/TelemetryHud';
 import { spatialAudioEngine } from '../audio/SpatialAudioEngine';
 import { CollisionSystem } from '../physics/CollisionSystem';
-import { loadTiledMap, type ParsedFloorplan } from '../physics/TiledMapParser';
+import { loadTiledMap, type ParsedFloorplan, type WorldRect } from '../physics/TiledMapParser';
 import { ZoneManager } from '../physics/ZoneManager';
 import {
   AvatarSprite,
@@ -27,6 +34,50 @@ import {
 } from './AvatarSprite';
 import { InputController } from './InputController';
 import { resolveThemeColor } from '../../config/themeBridge';
+
+/** Extra viewport padding before culling tiles/sprites (unit: tiles). */
+export const CULL_PADDING_TILES = 2;
+
+/** Default tile width used for culling margin when no map is loaded (unit: pixels). */
+const DEFAULT_TILE_SIZE_PX = 32;
+
+/** Bounding rectangle describing the visible camera viewport (unit: pixels). */
+export interface ViewportBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Tests whether a world-space rectangle overlaps the active viewport expanded
+ * by `paddingPx` on every edge.
+ *
+ * WHY: Adding a 2-tile padding margin prevents visible pop-in when fast-moving
+ * avatars or map tiles cross the screen edge between frames or during resizes.
+ */
+export function isRectVisibleInViewport(
+  rect: Pick<WorldRect, 'x' | 'y' | 'width' | 'height'>,
+  viewport: ViewportBounds,
+  paddingPx: number,
+): boolean {
+  const viewMinX = viewport.x - paddingPx;
+  const viewMaxX = viewport.x + viewport.width + paddingPx;
+  const viewMinY = viewport.y - paddingPx;
+  const viewMaxY = viewport.y + viewport.height + paddingPx;
+
+  return (
+    rect.x + rect.width >= viewMinX &&
+    rect.x <= viewMaxX &&
+    rect.y + rect.height >= viewMinY &&
+    rect.y <= viewMaxY
+  );
+}
+
+interface CullableDisplayItem {
+  readonly displayObject: Graphics | Text;
+  readonly bounds: Pick<WorldRect, 'x' | 'y' | 'width' | 'height'>;
+}
 
 /** Spacing between rendered world grid lines (unit: pixels). */
 const GRID_SPACING_PX = 64;
@@ -64,6 +115,10 @@ export class StageManager {
   private app: Application | null = null;
   private gridGraphics: Graphics | null = null;
   private mapLayer: Container | null = null;
+  private cullableTiles: CullableDisplayItem[] = [];
+  private tileSizePx = DEFAULT_TILE_SIZE_PX;
+  private culledSprites = 0;
+  private culledTiles = 0;
   private debugRadiusGraphics: Graphics | null = null;
   private showAudioRadius = false;
   private remoteLayer: Container | null = null;
@@ -140,6 +195,10 @@ export class StageManager {
       avatar.update(dt, peerVad.level, peerVad.isSpeaking);
     }
 
+    // Apply 2-tile padded viewport culling to tiles and remote sprites.
+    this.updateViewportCulling();
+    telemetryCollector.recordFrame();
+
     // Always tick zone debounce even when stationary so leaving a booth commits cleanly.
     const activeZone = spatialAudioEngine.refreshZoneIsolation();
     if (activeZone !== this.lastReportedZone) {
@@ -200,6 +259,7 @@ export class StageManager {
 
     this.worldWidthPx = floorplan ? floorplan.widthPx : app.screen.width;
     this.worldHeightPx = floorplan ? floorplan.heightPx : app.screen.height;
+    this.tileSizePx = floorplan ? floorplan.tileWidthPx : DEFAULT_TILE_SIZE_PX;
 
     this.gridGraphics = new Graphics();
     this.drawGrid(Math.max(app.screen.width, this.worldWidthPx), Math.max(app.screen.height, this.worldHeightPx));
@@ -272,7 +332,73 @@ export class StageManager {
     this.resizeObserver.observe(container);
 
     this.input.attach();
+    registerCullingStatsProvider(() => this.getCullingStats());
+    this.updateViewportCulling();
     app.ticker.add(this.handleTick);
+  }
+
+  /**
+   * Returns current viewport-culling statistics for `TelemetryHud`.
+   */
+  getCullingStats(): CullingStats {
+    return {
+      culledSprites: this.culledSprites,
+      totalSprites: this.remoteAvatars.size,
+      culledTiles: this.culledTiles,
+      totalTiles: this.cullableTiles.length,
+    };
+  }
+
+  /**
+   * Updates `renderable` flags across map objects and remote avatar sprites
+   * using a 2-tile padding margin outside the active viewport bounds.
+   */
+  private updateViewportCulling(): void {
+    if (!this.app) {
+      return;
+    }
+
+    const viewport: ViewportBounds = {
+      x: 0,
+      y: 0,
+      width: this.app.screen.width,
+      height: this.app.screen.height,
+    };
+    const paddingPx = CULL_PADDING_TILES * this.tileSizePx;
+
+    let culledTiles = 0;
+    for (const item of this.cullableTiles) {
+      const visible = isRectVisibleInViewport(item.bounds, viewport, paddingPx);
+      item.displayObject.renderable = visible;
+      if (!visible) {
+        culledTiles += 1;
+      }
+    }
+    this.culledTiles = culledTiles;
+
+    const avatarSize = PHYSICS_CONFIG.avatarRadius * 2;
+    let culledSprites = 0;
+    for (const avatar of this.remoteAvatars.values()) {
+      const visible = isRectVisibleInViewport(
+        {
+          x: avatar.x - PHYSICS_CONFIG.avatarRadius,
+          y: avatar.y - PHYSICS_CONFIG.avatarRadius,
+          width: avatarSize,
+          height: avatarSize,
+        },
+        viewport,
+        paddingPx,
+      );
+      // WHY: Audio-vs-visual decoupling — setting `renderable = false` skips
+      // PixiJS WebGL draw calls for off-screen avatars WITHOUT touching their
+      // `SpatialAudioEngine` graphs, so peers still within `maxDistance`
+      // remain smoothly spatialized and audible from off-screen.
+      avatar.view.renderable = visible;
+      if (!visible) {
+        culledSprites += 1;
+      }
+    }
+    this.culledSprites = culledSprites;
   }
 
   /**
@@ -287,24 +413,24 @@ export class StageManager {
 
     const wallColor = resolveThemeColor('wallFill');
     const zoneColor = resolveThemeColor('zoneHighlight');
+    this.cullableTiles = [];
 
-    const floorGraphics = new Graphics();
     for (const floor of floorplan.floors) {
-      floorGraphics
+      const floorGraphic = new Graphics()
         .rect(floor.x, floor.y, floor.width, floor.height)
         .stroke({ color: wallColor, width: GRID_LINE_WIDTH_PX, alpha: 0.5 });
+      layer.addChild(floorGraphic);
+      this.cullableTiles.push({ displayObject: floorGraphic, bounds: floor });
     }
-    layer.addChild(floorGraphics);
 
-    const zonesGraphics = new Graphics();
-    const labelNodes: Text[] = [];
+    const labelNodes: CullableDisplayItem[] = [];
     for (const zone of floorplan.privateZones) {
       const flatPoints: number[] = [];
       for (const pt of zone.polygon) {
         flatPoints.push(pt.x, pt.y);
       }
       if (flatPoints.length >= 6) {
-        zonesGraphics
+        const zoneGraphic = new Graphics()
           .poly(flatPoints, true)
           .fill({ color: zoneColor, alpha: ZONE_FILL_ALPHA })
           .stroke({
@@ -312,6 +438,8 @@ export class StageManager {
             width: ZONE_STROKE_WIDTH_PX,
             alpha: ZONE_STROKE_ALPHA,
           });
+        layer.addChild(zoneGraphic);
+        this.cullableTiles.push({ displayObject: zoneGraphic, bounds: zone.bounds });
       }
 
       const label = new Text({
@@ -323,20 +451,20 @@ export class StageManager {
         },
       });
       label.position.set(zone.bounds.x + 12, zone.bounds.y + 10);
-      labelNodes.push(label);
+      labelNodes.push({ displayObject: label, bounds: zone.bounds });
     }
-    layer.addChild(zonesGraphics);
-    for (const label of labelNodes) {
-      layer.addChild(label);
+    for (const item of labelNodes) {
+      layer.addChild(item.displayObject);
+      this.cullableTiles.push(item);
     }
 
-    const wallsGraphics = new Graphics();
     for (const wall of floorplan.walls) {
-      wallsGraphics
+      const wallGraphic = new Graphics()
         .rect(wall.x, wall.y, wall.width, wall.height)
         .fill({ color: wallColor });
+      layer.addChild(wallGraphic);
+      this.cullableTiles.push({ displayObject: wallGraphic, bounds: wall });
     }
-    layer.addChild(wallsGraphics);
   }
 
   /**
@@ -447,6 +575,15 @@ export class StageManager {
       avatar.destroy();
     }
     this.remoteAvatars.clear();
+    this.cullableTiles = [];
+    this.culledSprites = 0;
+    this.culledTiles = 0;
+    registerCullingStatsProvider(() => ({
+      culledSprites: 0,
+      totalSprites: 0,
+      culledTiles: 0,
+      totalTiles: 0,
+    }));
     this.remoteLayer = null;
     this.mapLayer = null;
     this.debugRadiusGraphics?.destroy();
