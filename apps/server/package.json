@@ -1,0 +1,26 @@
+{
+  "name": "@collab/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "dev": "node --watch dist/index.js"
+  },
+  "dependencies": {
+    "@collab/shared": "workspace:*",
+    "@fastify/cors": "^11.4.3",
+    "fastify": "^5.0.0",
+    "fastify-type-provider-zod": "^7.0.0",
+    "livekit-server-sdk": "2.20.2",
+    "socket.io": "^4.8.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}

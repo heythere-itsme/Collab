@@ -1,0 +1,18 @@
+# Step 1.3 — Local LiveKit SFU server for collaborative WebRTC media.
+# Launch with: docker compose up -d
+services:
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: collab-livekit
+    restart: unless-stopped
+    command: --dev --bind 0.0.0.0 --node-ip 127.0.0.1
+    ports:
+      # 7880/tcp: LiveKit HTTP API & WebSocket signaling endpoint (ws://localhost:7880)
+      - "7880:7880"
+      # 7881/tcp: WebRTC ICE/TCP fallback port when UDP is blocked by firewalls/NAT
+      - "7881:7881"
+      # 7882/udp: Primary WebRTC media/RTP UDP mux port for low-latency audio/video
+      - "7882:7882/udp"
+    environment:
+      # Development keypair matching .env.example — override with strong secrets in production.
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-devkey}: ${LIVEKIT_API_SECRET:-devsecret_change_me_min_16_chars}"

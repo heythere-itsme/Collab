@@ -1,0 +1,246 @@
+/**
+ * @fileoverview React 19 viewport hosting the semi-3D pixel-office PixiJS v8
+ * stage with `image-rendering: pixelated`, snapped zoom sync, live blocky
+ * avatar appearance sync, vault frosted-veil/LED updates, seat sync, and
+ * StrictMode-safe async init.
+ * @module @collab/web/ui/CanvasViewport
+ * @see Step 1.2–3.1 — Stage viewport, spatial audio, and theme bridge
+ * @see F1.1–F1.4 — 80x56 campus, seats, private door locks, deep-link spawns
+ * @see D2.1–D2.3 — Crisp pixel canvas, 2.5D Y-sorting, blocky avatar sync
+ */
+
+import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { COLORS, type ColorTokenKey } from '../config/colors.config';
+import { PHYSICS_CONFIG } from '../config/physics.config';
+import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
+import type { VaultVisualState } from '../engine/canvas/PixelOfficeRenderer';
+import { StageManager } from '../engine/canvas/StageManager';
+import { soloDemoController } from '../engine/demo/SoloDemoController';
+import { liveKitManager } from '../network/LiveKitManager';
+import { socketClient } from '../network/SocketClient';
+import { getMemberHighestBadge } from '../store/usePermissions';
+import { useRoomStore } from '../store/useRoomStore';
+
+interface AvatarReadout {
+  readonly x: number;
+  readonly y: number;
+}
+
+let activeTeleportHandler: ((x: number, y: number) => void) | null = null;
+
+export function teleportLocalAvatar(x: number, y: number): void {
+  activeTeleportHandler?.(x, y);
+}
+
+export function CanvasViewport(): ReactElement {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<StageManager | null>(null);
+  const [position, setPosition] = useState<AvatarReadout>({ x: 1280, y: 896 });
+  const [zoneLabel, setZoneLabel] = useState<string | null>(null);
+
+  const remotePeers = useRoomStore((s) => s.remotePeers);
+  const showAudioRadius = useRoomStore((s) => s.showAudioRadius);
+  const avatarAppearance = useRoomStore((s) => s.avatarAppearance);
+  const cameraZoom = useRoomStore((s) => s.cameraZoom);
+  const waveNonce = useRoomStore((s) => s.waveNonce);
+  const privateRooms = useRoomStore((s) => s.privateRooms);
+  const floorplan = useRoomStore((s) => s.floorplan);
+  const identity = useRoomStore((s) => s.identity);
+  const displayName = useRoomStore((s) => s.displayName);
+  const isMuted = useRoomStore((s) => s.isMuted);
+  const activeVideoZoneId = useRoomStore((s) => s.activeVideoZoneId);
+  const localZoneName = useRoomStore((s) => s.localZoneName);
+  const posters = useRoomStore((s) => s.posters);
+  const placePosterMode = useRoomStore((s) => s.placePosterMode);
+  const accessSnapshot = useRoomStore((s) => s.accessSnapshot);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    let aborted = false;
+    const stage = new StageManager();
+    stageRef.current = stage;
+    activeTeleportHandler = (x, y) => {
+      stage.forcePosition(x, y);
+    };
+
+    const initialSpawn = useRoomStore.getState().deepLinkSpawn;
+
+    void stage.init(
+      container,
+      () => aborted,
+      (x, y) => {
+        if (!aborted) {
+          useRoomStore.getState().setLocalPosition(x, y);
+          spatialAudioEngine.setListenerPosition(x, y);
+          if (soloDemoController.isActive()) {
+            soloDemoController.setListenerPosition(x, y);
+          }
+          socketClient.sendPositionUpdate(x, y);
+          setPosition({ x: Math.round(x), y: Math.round(y) });
+        }
+      },
+      (zoneName, label) => {
+        if (!aborted) {
+          useRoomStore.getState().setLocalZone(zoneName, label);
+          const pos = useRoomStore.getState().localPosition;
+          socketClient.sendPositionUpdate(pos.x, pos.y, true);
+          if (useRoomStore.getState().activeVideoZoneId) {
+            liveKitManager.syncVideoCallAudioBypass();
+          }
+          setZoneLabel(label);
+        }
+      },
+      (loadedFloorplan) => {
+        if (!aborted) {
+          useRoomStore.getState().setFloorplan(loadedFloorplan);
+        }
+      },
+      (seatId) => {
+        if (!aborted) {
+          useRoomStore.getState().setSeatedSeatId(seatId);
+          socketClient.sendSeatState(seatId);
+        }
+      },
+      initialSpawn,
+      (slot) => {
+        if (!aborted) {
+          useRoomStore.getState().setActiveBillboardSlot(slot);
+        }
+      },
+      (userId, name, clientX, clientY) => {
+        if (!aborted) {
+          useRoomStore.getState().setContextMenuTarget({
+            userId,
+            displayName: name,
+            x: clientX,
+            y: clientY,
+          });
+        }
+      },
+    );
+
+    return () => {
+      aborted = true;
+      activeTeleportHandler = null;
+      stageRef.current = null;
+      stage.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
+    stageRef.current?.syncRemotePeers(remotePeers);
+  }, [remotePeers]);
+
+  useEffect(() => {
+    stageRef.current?.setShowAudioRadius(showAudioRadius);
+  }, [showAudioRadius]);
+
+  useEffect(() => {
+    stageRef.current?.setLocalAppearance(avatarAppearance);
+  }, [avatarAppearance]);
+
+  useEffect(() => {
+    stageRef.current?.setCameraZoom(cameraZoom);
+  }, [cameraZoom]);
+
+  useEffect(() => {
+    if (waveNonce > 0) {
+      stageRef.current?.triggerLocalWave();
+    }
+  }, [waveNonce]);
+
+  useEffect(() => {
+    stageRef.current?.setVideoCallActive(Boolean(activeVideoZoneId));
+  }, [activeVideoZoneId]);
+
+  useEffect(() => {
+    stageRef.current?.updateBillboards(posters, placePosterMode);
+  }, [placePosterMode, posters]);
+
+  useEffect(() => {
+    const isOwner = Boolean(localZoneName && privateRooms[localZoneName]?.ownerId === identity);
+    const localBadge = getMemberHighestBadge(accessSnapshot, identity);
+    const localColor =
+      localBadge && localBadge.badgeColorToken in COLORS
+        ? COLORS[localBadge.badgeColorToken as ColorTokenKey].hex
+        : COLORS.avatarRemote.hex;
+    stageRef.current?.setLocalMeta(
+      displayName || 'You',
+      isOwner,
+      isMuted,
+      Boolean(activeVideoZoneId),
+      localBadge ? { name: localBadge.name, colorHex: localColor } : null,
+    );
+
+    const badgeMap = new Map<string, { readonly name: string; readonly colorHex: string }>();
+    if (accessSnapshot) {
+      for (const peerId of Object.keys(remotePeers)) {
+        const badge = getMemberHighestBadge(accessSnapshot, peerId);
+        if (!badge) continue;
+        const hex =
+          badge.badgeColorToken in COLORS
+            ? COLORS[badge.badgeColorToken as ColorTokenKey].hex
+            : COLORS.avatarRemote.hex;
+        badgeMap.set(peerId, { name: badge.name, colorHex: hex });
+      }
+    }
+    stageRef.current?.setMemberRoleBadges(badgeMap);
+  }, [accessSnapshot, activeVideoZoneId, displayName, identity, isMuted, localZoneName, privateRooms, remotePeers]);
+
+  // F1.2 + D2.4: Sync dynamic locked `doorCollider`s and frosted privacy veils/LEDs.
+  useEffect(() => {
+    if (!floorplan || !stageRef.current) return;
+    const locked = new Set<string>();
+    const vaultStates = new Map<string, VaultVisualState>();
+
+    for (const zone of floorplan.privateZones) {
+      if (zone.kind !== 'private_invite') continue;
+      const acl = privateRooms[zone.zoneId];
+      const isLocked = Boolean(acl?.isLocked);
+      const allowed = !isLocked || acl?.ownerId === identity || Boolean(acl?.invitedUserIds.includes(identity));
+
+      vaultStates.set(zone.zoneId, {
+        isLocked,
+        isAuthorized: allowed,
+        hasPendingKnocks: (acl?.pendingKnocks.length ?? 0) > 0,
+        occupantCount: acl?.occupantCount ?? 0,
+      });
+
+      if (zone.doorCollider && isLocked && !allowed) {
+        locked.add(zone.doorCollider.name);
+      }
+    }
+
+    stageRef.current.setLockedDoorNames(locked);
+    stageRef.current.setVaultVisualStates(vaultStates);
+  }, [floorplan, identity, privateRooms]);
+
+  return (
+    <div
+      className="relative h-full w-full overflow-hidden"
+      style={{ backgroundColor: COLORS.canvasBg.cssRef }}
+    >
+      <div
+        ref={containerRef}
+        data-testid="canvas-viewport"
+        className="pixelated h-full w-full"
+      />
+      <aside
+        aria-live="polite"
+        className="pixel-panel font-pixel pointer-events-none fixed top-3 left-3 z-10 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[10px] text-ui-text select-none"
+      >
+        <span className="text-avatar-local">
+          {position.x},{position.y}
+        </span>
+        <span className="text-ui-border-light">|</span>
+        <span className={zoneLabel ? 'text-zone-highlight' : 'text-ui-text-muted'}>
+          {zoneLabel ?? 'OPEN CAMPUS'}
+        </span>
+        <span className="text-ui-border-light">|</span>
+        <span className="text-ui-text-muted">WASD · E SIT · {PHYSICS_CONFIG.movementSpeed}</span>
+      </aside>
+    </div>
+  );
+}
