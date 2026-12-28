@@ -7,6 +7,7 @@
  * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
  * @see Step 2.3 — 2D raycast wall occlusion with BiquadFilterNode
  * @see Step 2.4 — Manifest-driven sprites, exponential damping, and VAD rings
+ * @see Step 4.2 — Safari/Firefox PannerNode quirks and WAI-ARIA keyboard navigation
  */
 
 import { PHYSICS_CONFIG } from '../../config/physics.config';
@@ -134,7 +135,13 @@ export class PeerAudioGraph {
       : CLEAR_CUTOFF_FREQ_HZ;
 
     this.pannerNode = this.context.createPanner();
-    this.pannerNode.panningModel = 'HRTF';
+    // Step 4.2 [Safari/WebKit compat]: Some restricted WebKit builds throw when
+    // assigning `'HRTF'`; fall back to `'equalpower'` instead of crashing audio.
+    try {
+      this.pannerNode.panningModel = 'HRTF';
+    } catch {
+      this.pannerNode.panningModel = 'equalpower';
+    }
     this.pannerNode.distanceModel = 'inverse';
     // Strictly sourced from `physics.config.ts` so audio falloff matches world units (pixels).
     this.pannerNode.refDistance = PHYSICS_CONFIG.refDistance;
@@ -148,9 +155,9 @@ export class PeerAudioGraph {
     // Canvas (x, y) maps to Web Audio (x, 0, y) so horizontal screen movement
     // stays on the listener's left/right X axis, vertical screen movement maps
     // to front/back Z depth, and vertical elevation Y remains locked at 0.
-    this.pannerNode.positionX.value = options.initialPosition.x;
-    this.pannerNode.positionY.value = 0;
-    this.pannerNode.positionZ.value = options.initialPosition.y;
+    // Step 4.2 [Safari/Firefox compat]: Feature-detect modern `AudioParam`
+    // axes (`positionX/Y/Z`) and fall back to legacy `setPosition(x, 0, y)`.
+    this.applyPannerPosition(options.initialPosition.x, options.initialPosition.y, true);
 
     // Graph topology:
     // MediaStreamAudioSourceNode -> BiquadFilterNode (lowpass) -> PannerNode -> GainNode -> destination
@@ -169,28 +176,45 @@ export class PeerAudioGraph {
       return;
     }
 
-    const now = this.context.currentTime;
-
     // XZ plane mapping: canvas (x, y) -> Web Audio (x, 0, y).
     // Smoothing with `setTargetAtTime()` avoids abrupt step changes that cause
     // audible zipper noise / clicking when 20Hz position packets arrive.
-    this.pannerNode.positionX.setTargetAtTime(
-      position.x,
-      now,
-      POSITION_SMOOTHING_TIME_CONSTANT_S,
-    );
-    this.pannerNode.positionY.setTargetAtTime(0, now, POSITION_SMOOTHING_TIME_CONSTANT_S);
-    this.pannerNode.positionZ.setTargetAtTime(
-      position.y,
-      now,
-      POSITION_SMOOTHING_TIME_CONSTANT_S,
-    );
+    this.applyPannerPosition(position.x, position.y, false);
 
     if (occluded !== undefined) {
       this.setOccluded(occluded);
     }
 
     this.setGain(targetGain);
+  }
+
+  private applyPannerPosition(x: number, y: number, immediate: boolean): void {
+    const panner = this.pannerNode as PannerNode & {
+      positionX?: AudioParam;
+      positionY?: AudioParam;
+      positionZ?: AudioParam;
+      setPosition?: (px: number, py: number, pz: number) => void;
+    };
+
+    // Step 4.2 [Safari/Firefox compat]: Prefer AudioParam axes with exponential
+    // smoothing when available; otherwise fall back to legacy `setPosition()`.
+    if (panner.positionX && panner.positionY && panner.positionZ) {
+      if (immediate) {
+        panner.positionX.value = x;
+        panner.positionY.value = 0;
+        panner.positionZ.value = y;
+      } else {
+        const now = this.context.currentTime;
+        panner.positionX.setTargetAtTime(x, now, POSITION_SMOOTHING_TIME_CONSTANT_S);
+        panner.positionY.setTargetAtTime(0, now, POSITION_SMOOTHING_TIME_CONSTANT_S);
+        panner.positionZ.setTargetAtTime(y, now, POSITION_SMOOTHING_TIME_CONSTANT_S);
+      }
+      return;
+    }
+
+    if (typeof panner.setPosition === 'function') {
+      panner.setPosition(x, 0, y);
+    }
   }
 
   /**

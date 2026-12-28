@@ -60,6 +60,7 @@ export function EmojiBurst(): ReactElement {
       <div
         role="toolbar"
         aria-label="Emoji reactions"
+        data-ui-overlay="true"
         className="fixed bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-wall-fill/80 bg-canvas-bg/80 px-2 py-1 shadow-xl backdrop-blur-md"
       >
         {REACTIONS.map((emoji) => (
@@ -68,7 +69,7 @@ export function EmojiBurst(): ReactElement {
             type="button"
             onClick={() => triggerEmojiBurst(emoji)}
             aria-label={`React with ${emoji}`}
-            className="rounded-full px-2 py-1 text-base transition hover:scale-110 hover:bg-wall-fill/50 active:scale-95"
+            className="rounded-full px-2 py-1 text-base transition hover:scale-110 hover:bg-wall-fill/50 active:scale-95 focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none"
           >
             {emoji}
           </button>

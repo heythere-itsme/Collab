@@ -1,14 +1,27 @@
 /**
- * @fileoverview Collapsible proximity chat drawer bound to the server-enforced
- * Socket.IO `chat:send` / `chat:message` channel.
+ * @fileoverview Collapsible WAI-ARIA 1.2 proximity chat drawer bound to the
+ * server-enforced Socket.IO `chat:send` / `chat:message` channel with
+ * Esc-to-close, focus restoration, live message announcements, and keyboard
+ * isolation from the PixiJS canvas.
  * @module @collab/web/ui/ProximityChatDrawer
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
+ * @see Step 4.2 — Safari/Firefox PannerNode quirks and WAI-ARIA keyboard navigation
  */
 
-import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactElement,
+} from 'react';
 import { PHYSICS_CONFIG } from '../config/physics.config';
 import { socketClient } from '../network/SocketClient';
 import { useRoomStore } from '../store/useRoomStore';
+
+const FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:ring-offset-1 focus-visible:ring-offset-canvas-bg';
 
 /**
  * Floating bottom-left proximity chat drawer scoped strictly by the server to
@@ -25,16 +38,42 @@ export function ProximityChatDrawer(): ReactElement {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+
+  const launcherRef = useRef<HTMLButtonElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
-  const isConnected = connectionStatus === 'connected';
+  const isConnected = connectionStatus === 'connected' || connectionStatus === 'reconnecting';
   const scopeLabel = localZoneLabel ?? `Open Floor · ${PHYSICS_CONFIG.maxDistance}px`;
+
+  useEffect(() => {
+    if (open) {
+      inputRef.current?.focus();
+    }
+  }, [open]);
 
   useEffect(() => {
     if (open) {
       scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages.length, open]);
+
+  const closeDrawer = (): void => {
+    setOpen(false);
+    // Step 4.2 [Focus restoration invariant]: return keyboard focus to the
+    // launcher button when closing the drawer via button or Escape key.
+    window.requestAnimationFrame(() => {
+      launcherRef.current?.focus();
+    });
+  };
+
+  const handleDrawerKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeDrawer();
+    }
+  };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -59,13 +98,18 @@ export function ProximityChatDrawer(): ReactElement {
   if (!open) {
     return (
       <button
+        ref={launcherRef}
         type="button"
         onClick={() => setOpen(true)}
-        className="fixed bottom-3 left-3 z-20 flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-xs font-medium text-slate-100 shadow-lg hover:bg-slate-800"
+        aria-expanded="false"
+        aria-controls="proximity-chat-drawer"
+        aria-label={`Open proximity chat (${messages.length} messages)`}
+        data-ui-overlay="true"
+        className={`fixed bottom-3 left-3 z-20 flex items-center gap-2 rounded-lg border border-wall-fill bg-canvas-bg/90 px-3 py-2 text-xs font-medium text-slate-100 shadow-lg hover:bg-wall-fill/60 ${FOCUS_RING}`}
       >
         <span>Chat</span>
         {messages.length > 0 && (
-          <span className="rounded-full bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+          <span className="rounded-full bg-avatar-local/20 px-1.5 py-0.5 text-[10px] font-semibold text-avatar-local">
             {messages.length}
           </span>
         )}
@@ -75,24 +119,36 @@ export function ProximityChatDrawer(): ReactElement {
 
   return (
     <aside
+      id="proximity-chat-drawer"
+      role="dialog"
+      aria-modal="false"
       aria-label="Proximity chat"
-      className="fixed bottom-3 left-3 z-20 flex h-80 w-80 flex-col overflow-hidden rounded-lg border border-slate-700 bg-slate-900/95 text-slate-100 shadow-2xl backdrop-blur"
+      data-ui-overlay="true"
+      onKeyDown={handleDrawerKeyDown}
+      className="fixed bottom-3 left-3 z-20 flex h-80 w-80 flex-col overflow-hidden rounded-lg border border-wall-fill bg-canvas-bg/95 text-slate-100 shadow-2xl backdrop-blur"
     >
-      <header className="flex items-center justify-between border-b border-slate-700/80 px-3 py-2 text-xs">
+      <header className="flex items-center justify-between border-b border-wall-fill/80 px-3 py-2 text-xs">
         <div className="min-w-0">
           <p className="font-semibold text-slate-100">Proximity Chat</p>
-          <p className="truncate text-[10px] text-emerald-400">{scopeLabel}</p>
+          <p className="truncate text-[10px] text-zone-highlight">{scopeLabel}</p>
         </div>
         <button
           type="button"
-          onClick={() => setOpen(false)}
-          className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800"
+          onClick={closeDrawer}
+          aria-label="Close proximity chat"
+          className={`rounded border border-wall-fill px-2 py-0.5 text-[11px] text-slate-300 hover:bg-wall-fill/50 ${FOCUS_RING}`}
         >
           Close
         </button>
       </header>
 
-      <div className="flex-1 space-y-2 overflow-y-auto px-3 py-2 text-xs">
+      <div
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions"
+        aria-label="Chat messages"
+        className="flex-1 space-y-2 overflow-y-auto px-3 py-2 text-xs"
+      >
         {messages.length === 0 ? (
           <p className="text-slate-400">
             {isConnected
@@ -106,7 +162,7 @@ export function ProximityChatDrawer(): ReactElement {
               <div
                 key={msg.id}
                 className={`rounded-md px-2.5 py-1.5 ${
-                  isSelf ? 'ml-6 bg-sky-500/20 text-sky-50' : 'mr-6 bg-slate-800 text-slate-100'
+                  isSelf ? 'ml-6 bg-avatar-local/20 text-sky-50' : 'mr-6 bg-slate-800 text-slate-100'
                 }`}
               >
                 <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px]">
@@ -134,8 +190,9 @@ export function ProximityChatDrawer(): ReactElement {
         </p>
       )}
 
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex gap-1.5 border-t border-slate-700/80 p-2">
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex gap-1.5 border-t border-wall-fill/80 p-2">
         <input
+          ref={inputRef}
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -143,12 +200,12 @@ export function ProximityChatDrawer(): ReactElement {
           placeholder={isConnected ? 'Say something nearby...' : 'Join a room first'}
           aria-label="Chat message"
           maxLength={500}
-          className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none disabled:opacity-50"
+          className="min-w-0 flex-1 rounded border border-wall-fill bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-avatar-local focus:outline-none disabled:opacity-50"
         />
         <button
           type="submit"
           disabled={!isConnected || sending || draft.trim().length === 0}
-          className="rounded bg-sky-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-50"
+          className={`rounded bg-avatar-local px-3 py-1.5 text-xs font-semibold text-canvas-bg hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_RING}`}
         >
           Send
         </button>

@@ -41,6 +41,7 @@ export function AudioResumeBanner(): ReactElement | null {
   return (
     <div
       role="alert"
+      data-ui-overlay="true"
       className="fixed top-16 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-amber-400/60 bg-canvas-bg/95 px-4 py-2 text-xs text-amber-100 shadow-2xl backdrop-blur-md"
     >
       <span>Audio paused by browser autoplay or system interruption.</span>

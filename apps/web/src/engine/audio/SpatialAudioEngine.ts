@@ -10,6 +10,7 @@
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
  * @see Step 3.2 — AudioContext autoplay recovery, ICE restarts, and ghost cleanup
+ * @see Step 4.2 — Safari/Firefox PannerNode quirks and WAI-ARIA keyboard navigation
  */
 
 /** Extended AudioContext state including iOS Safari's non-standard `'interrupted'`. */
@@ -40,14 +41,123 @@ export interface SpatialAudioEngineOptions extends PeerAudioGraphFactories {
   readonly createAudioContext?: (() => AudioContext) | undefined;
 }
 
-function defaultCreateAudioContext(): AudioContext {
-  const Ctor =
-    window.AudioContext ??
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+/**
+ * Creates a Web Audio `AudioContext`, guarding Safari/WebKit's legacy
+ * `webkitAudioContext` constructor.
+ */
+export function createCrossBrowserAudioContext(
+  win: { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext } =
+    typeof window !== 'undefined'
+      ? (window as unknown as {
+          AudioContext?: typeof AudioContext;
+          webkitAudioContext?: typeof AudioContext;
+        })
+      : {},
+): AudioContext {
+  // Step 4.2 [Safari/WebKit compat]: Older Safari/iOS WebKit builds expose only
+  // `webkitAudioContext` rather than the standard unprefixed `AudioContext`.
+  const Ctor = win.AudioContext ?? win.webkitAudioContext;
   if (!Ctor) {
     throw new Error('Web Audio API is not supported in this environment.');
   }
   return new Ctor();
+}
+
+/**
+ * Applies 3D listener position on the XZ plane `(x, 0, y)` using `AudioParam`
+ * smoothing where supported, or legacy `setPosition()` on older Safari/Firefox.
+ */
+export function applyListenerPosition(
+  listener: AudioListener,
+  x: number,
+  y: number,
+  currentTime: number,
+  timeConstant: number,
+  immediate: boolean,
+): void {
+  const compat = listener as AudioListener & {
+    positionX?: AudioParam;
+    positionY?: AudioParam;
+    positionZ?: AudioParam;
+    setPosition?: (px: number, py: number, pz: number) => void;
+  };
+
+  // Step 4.2 [Safari/Firefox compat]: Older Safari (<14.1) and Firefox builds
+  // omit `AudioListener.positionX/Y/Z` AudioParams and expose `setPosition()`.
+  if (compat.positionX && compat.positionY && compat.positionZ) {
+    if (immediate) {
+      compat.positionX.value = x;
+      compat.positionY.value = 0;
+      compat.positionZ.value = y;
+    } else {
+      compat.positionX.setTargetAtTime(x, currentTime, timeConstant);
+      compat.positionY.setTargetAtTime(0, currentTime, timeConstant);
+      compat.positionZ.setTargetAtTime(y, currentTime, timeConstant);
+    }
+    return;
+  }
+
+  if (typeof compat.setPosition === 'function') {
+    compat.setPosition(x, 0, y);
+  }
+}
+
+/**
+ * Applies listener forward/up orientation vectors using modern `AudioParam`
+ * properties where available, or legacy `setOrientation()` on older browsers.
+ */
+export function applyListenerOrientation(
+  listener: AudioListener,
+  forwardX: number,
+  forwardY: number,
+  forwardZ: number,
+  upX: number,
+  upY: number,
+  upZ: number,
+): void {
+  const compat = listener as AudioListener & {
+    forwardX?: AudioParam;
+    forwardY?: AudioParam;
+    forwardZ?: AudioParam;
+    upX?: AudioParam;
+    upY?: AudioParam;
+    upZ?: AudioParam;
+    setOrientation?: (
+      fx: number,
+      fy: number,
+      fz: number,
+      ux: number,
+      uy: number,
+      uz: number,
+    ) => void;
+  };
+
+  // Step 4.2 [Safari/Firefox compat]: Feature-detect HRTF listener orientation
+  // AudioParams before falling back to the deprecated `setOrientation()` method.
+  if (
+    compat.forwardX &&
+    compat.forwardY &&
+    compat.forwardZ &&
+    compat.upX &&
+    compat.upY &&
+    compat.upZ
+  ) {
+    compat.forwardX.value = forwardX;
+    compat.forwardY.value = forwardY;
+    compat.forwardZ.value = forwardZ;
+    compat.upX.value = upX;
+    compat.upY.value = upY;
+    compat.upZ.value = upZ;
+    return;
+  }
+
+  if (typeof compat.setOrientation === 'function') {
+    compat.setOrientation(forwardX, forwardY, forwardZ, upX, upY, upZ);
+  }
+}
+
+function defaultCreateAudioContext(): AudioContext {
+  return createCrossBrowserAudioContext();
 }
 
 /**
@@ -246,18 +356,16 @@ export class SpatialAudioEngine {
     }
 
     const listener = this.context.listener;
-    const now = this.context.currentTime;
-
     // 2D -> 3D XZ plane mapping: canvas (x, y) -> Web Audio listener (x, 0, y).
-    // Smooth via `setTargetAtTime()` so moving the local avatar never produces
-    // zipper noise/clicks across active remote peer streams.
-    if (listener.positionX && listener.positionY && listener.positionZ) {
-      listener.positionX.setTargetAtTime(x, now, POSITION_SMOOTHING_TIME_CONSTANT_S);
-      listener.positionY.setTargetAtTime(0, now, POSITION_SMOOTHING_TIME_CONSTANT_S);
-      listener.positionZ.setTargetAtTime(y, now, POSITION_SMOOTHING_TIME_CONSTANT_S);
-    } else {
-      listener.setPosition(x, 0, y);
-    }
+    // Uses `setTargetAtTime()` when AudioParams exist, or `setPosition()` fallback.
+    applyListenerPosition(
+      listener,
+      x,
+      y,
+      this.context.currentTime,
+      POSITION_SMOOTHING_TIME_CONSTANT_S,
+      false,
+    );
 
     this.applyAllPeerAudioStates();
   }
@@ -527,25 +635,17 @@ export class SpatialAudioEngine {
     // Align listener orientation with the 2D canvas looking toward -Z (canvas up)
     // and +Y vertical above the XZ plane, so forward x up = (+1, 0, 0) puts
     // canvas +X on the listener's right ear and -X on the left ear.
-    if (listener.forwardX && listener.forwardY && listener.forwardZ && listener.upX && listener.upY && listener.upZ) {
-      listener.forwardX.value = 0;
-      listener.forwardY.value = 0;
-      listener.forwardZ.value = -1;
-      listener.upX.value = 0;
-      listener.upY.value = 1;
-      listener.upZ.value = 0;
-    } else {
-      listener.setOrientation(0, 0, -1, 0, 1, 0);
-    }
+    applyListenerOrientation(listener, 0, 0, -1, 0, 1, 0);
 
     // Seed initial listener XZ coordinates immediately without sweeping from origin.
-    if (listener.positionX && listener.positionY && listener.positionZ) {
-      listener.positionX.value = this.listenerPosition.x;
-      listener.positionY.value = 0;
-      listener.positionZ.value = this.listenerPosition.y;
-    } else {
-      listener.setPosition(this.listenerPosition.x, 0, this.listenerPosition.y);
-    }
+    applyListenerPosition(
+      listener,
+      this.listenerPosition.x,
+      this.listenerPosition.y,
+      context.currentTime,
+      POSITION_SMOOTHING_TIME_CONSTANT_S,
+      true,
+    );
 
     return context;
   }

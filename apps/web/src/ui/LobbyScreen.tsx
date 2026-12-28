@@ -5,6 +5,7 @@
  * feature-detects `HTMLMediaElement.prototype.setSinkId` for speaker selection.
  * @module @collab/web/ui/LobbyScreen
  * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
+ * @see Step 4.2 — Safari/Firefox PannerNode quirks and WAI-ARIA keyboard navigation
  */
 
 import { Room } from 'livekit-client';
@@ -14,6 +15,7 @@ import { supportsSetSinkId } from '../config/themeBridge';
 import { VadMeter } from '../engine/audio/VadMeter';
 import { liveKitManager } from '../network/LiveKitManager';
 import { AVATAR_PRESETS, useRoomStore } from '../store/useRoomStore';
+import { FocusTrapModal } from './FocusTrapModal';
 
 /**
  * Frosted-glass pre-join modal displayed above the live canvas preview before
@@ -175,7 +177,10 @@ export function LobbyScreen(): ReactElement {
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-canvas-bg/55 p-4 backdrop-blur-sm">
+    <FocusTrapModal
+      ariaLabelledBy="lobby-dialog-title"
+      className="fixed inset-0 z-30 flex items-center justify-center bg-canvas-bg/55 p-4 backdrop-blur-sm"
+    >
       <motion.form
         onSubmit={handleJoin}
         initial={reducedMotion ? { opacity: 1 } : { opacity: 0, y: 18, scale: 0.98 }}
@@ -184,7 +189,9 @@ export function LobbyScreen(): ReactElement {
         className="w-full max-w-md space-y-5 rounded-2xl border border-wall-fill/80 bg-canvas-bg/85 p-6 text-slate-100 shadow-2xl backdrop-blur-xl"
       >
         <header className="space-y-1">
-          <h1 className="text-xl font-bold tracking-tight text-avatar-local">Join Collab Office</h1>
+          <h1 id="lobby-dialog-title" className="text-xl font-bold tracking-tight text-avatar-local">
+            Join Collab Office
+          </h1>
           <p className="text-xs text-slate-400">
             Configure your avatar and audio devices before entering the spatial floor.
           </p>
@@ -332,6 +339,6 @@ export function LobbyScreen(): ReactElement {
           {isConnecting ? 'Joining...' : 'Enter Office'}
         </button>
       </motion.form>
-    </div>
+    </FocusTrapModal>
   );
 }

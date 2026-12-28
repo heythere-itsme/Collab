@@ -62,6 +62,7 @@ export function TelemetryHud(): ReactElement | null {
   return (
     <aside
       aria-label="Performance telemetry"
+      data-ui-overlay="true"
       className="fixed top-16 right-3 z-20 w-56 space-y-1.5 rounded-xl border border-wall-fill/80 bg-canvas-bg/85 p-3 font-mono text-[11px] text-slate-200 shadow-xl backdrop-blur-md"
     >
       <div className="flex items-center justify-between border-b border-wall-fill/60 pb-1 text-[10px] font-sans font-semibold tracking-wider text-avatar-local uppercase">

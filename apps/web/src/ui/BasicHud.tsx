@@ -1,17 +1,22 @@
 /**
- * @fileoverview Glassmorphic room controls HUD providing Room status, Mute
- * toggle, Screen Share toggle, Audio Radius debug toggle, Leave button, and
- * listen-only/cancel notices styled via theme-bridged Tailwind v4 tokens.
+ * @fileoverview WAI-ARIA 1.2 glassmorphic room controls toolbar providing Room
+ * status, Mute toggle, Screen Share toggle, Audio Radius debug toggle,
+ * Telemetry toggle, Leave button, and keyboard focus isolation.
  * @module @collab/web/ui/BasicHud
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
  * @see Step 2.5 — LiveKit screen sharing and server-enforced proximity chat
  * @see Step 3.1 — Glassmorphic HUD, CSS variable theme bridge, and pre-join lobby
  * @see Step 3.2 — AudioContext autoplay recovery, ICE restarts, and ghost cleanup
+ * @see Step 3.3 — Padded viewport culling and throttled FPS/RTT telemetry HUD
+ * @see Step 4.2 — Safari/Firefox PannerNode quirks and WAI-ARIA keyboard navigation
  */
 
 import type { ReactElement } from 'react';
 import { liveKitManager } from '../network/LiveKitManager';
 import { useRoomStore } from '../store/useRoomStore';
+
+const FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:ring-offset-1 focus-visible:ring-offset-canvas-bg';
 
 /**
  * Floating glassmorphic toolbar rendered while connected to a room.
@@ -43,15 +48,26 @@ export function BasicHud(): ReactElement {
   };
 
   return (
-    <div className="fixed top-3 right-3 z-20 flex flex-col items-end gap-2">
-      <div className="flex items-center gap-2 rounded-xl border border-wall-fill/80 bg-canvas-bg/80 px-3 py-2 text-xs text-slate-100 shadow-xl backdrop-blur-md">
+    <div
+      data-ui-overlay="true"
+      className="fixed top-3 right-3 z-20 flex flex-col items-end gap-2"
+    >
+      <div
+        role="toolbar"
+        aria-label="Room controls"
+        className="flex items-center gap-2 rounded-xl border border-wall-fill/80 bg-canvas-bg/80 px-3 py-2 text-xs text-slate-100 shadow-xl backdrop-blur-md"
+      >
         <span className="font-semibold text-avatar-local">{roomName}</span>
         {connectionStatus === 'reconnecting' && (
-          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+          <span
+            role="status"
+            aria-live="polite"
+            className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300"
+          >
             Reconnecting...
           </span>
         )}
-        <span className="text-avatar-remote">
+        <span aria-live="polite" className="text-avatar-remote">
           {peerCount} {peerCount === 1 ? 'peer' : 'peers'}
         </span>
 
@@ -59,7 +75,8 @@ export function BasicHud(): ReactElement {
           type="button"
           onClick={toggleAudioRadius}
           aria-pressed={showAudioRadius}
-          className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+          aria-label="Toggle spatial audio radius overlay"
+          className={`rounded-lg border px-2.5 py-1 font-medium transition ${FOCUS_RING} ${
             showAudioRadius
               ? 'border-zone-highlight bg-zone-highlight/20 text-zone-highlight'
               : 'border-wall-fill text-slate-300 hover:bg-wall-fill/50'
@@ -72,7 +89,8 @@ export function BasicHud(): ReactElement {
           type="button"
           onClick={toggleTelemetry}
           aria-pressed={showTelemetry}
-          className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+          aria-label="Toggle performance telemetry HUD"
+          className={`rounded-lg border px-2.5 py-1 font-medium transition ${FOCUS_RING} ${
             showTelemetry
               ? 'border-avatar-local bg-avatar-local/20 text-avatar-local'
               : 'border-wall-fill text-slate-300 hover:bg-wall-fill/50'
@@ -85,7 +103,9 @@ export function BasicHud(): ReactElement {
           type="button"
           onClick={handleToggleMute}
           disabled={listenOnly}
-          className={`rounded-lg border border-wall-fill px-2.5 py-1 font-semibold text-white transition ${
+          aria-pressed={isMuted}
+          aria-label={listenOnly ? 'Microphone unavailable (listen-only mode)' : isMuted ? 'Unmute microphone' : 'Mute microphone'}
+          className={`rounded-lg border border-wall-fill px-2.5 py-1 font-semibold text-white transition ${FOCUS_RING} ${
             listenOnly
               ? 'cursor-not-allowed bg-wall-fill/50 opacity-60'
               : isMuted
@@ -99,7 +119,9 @@ export function BasicHud(): ReactElement {
         <button
           type="button"
           onClick={handleToggleScreenShare}
-          className={`rounded-lg border border-wall-fill px-2.5 py-1 font-semibold transition ${
+          aria-pressed={isScreenSharing}
+          aria-label={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
+          className={`rounded-lg border border-wall-fill px-2.5 py-1 font-semibold transition ${FOCUS_RING} ${
             isScreenSharing
               ? 'bg-zone-highlight text-canvas-bg hover:brightness-110'
               : 'text-slate-100 hover:bg-wall-fill/50'
@@ -111,7 +133,8 @@ export function BasicHud(): ReactElement {
         <button
           type="button"
           onClick={handleLeave}
-          className="rounded-lg border border-wall-fill px-2.5 py-1 text-slate-200 transition hover:bg-wall-fill/50"
+          aria-label="Leave room"
+          className={`rounded-lg border border-wall-fill px-2.5 py-1 text-slate-200 transition hover:bg-wall-fill/50 ${FOCUS_RING}`}
         >
           Leave
         </button>
@@ -120,6 +143,7 @@ export function BasicHud(): ReactElement {
       {listenOnly && (
         <div
           role="status"
+          aria-live="polite"
           className="rounded-lg border border-zone-highlight/70 bg-canvas-bg/90 px-3 py-1 text-[11px] text-zone-highlight backdrop-blur-md"
         >
           Microphone permission denied — joined in listen-only mode.
@@ -129,6 +153,7 @@ export function BasicHud(): ReactElement {
       {screenShareNotice && (
         <div
           role="status"
+          aria-live="polite"
           className="rounded-lg border border-avatar-local/70 bg-canvas-bg/90 px-3 py-1 text-[11px] text-avatar-local backdrop-blur-md"
         >
           {screenShareNotice}
