@@ -4,11 +4,13 @@
  * @module @collab/web/ui/CanvasViewport
  * @see Step 1.2 — PixiJS v8 stage initialization and delta-time local movement
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
+ * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
  */
 
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { COLORS } from '../config/colors.config';
 import { PHYSICS_CONFIG } from '../config/physics.config';
+import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
 import { StageManager } from '../engine/canvas/StageManager';
 import { useRoomStore } from '../store/useRoomStore';
 
@@ -45,6 +47,7 @@ export function CanvasViewport(): ReactElement {
       (x, y) => {
         if (!aborted) {
           useRoomStore.getState().setLocalPosition(x, y);
+          spatialAudioEngine.setListenerPosition(x, y);
           setPosition({ x: Math.round(x), y: Math.round(y) });
         }
       },

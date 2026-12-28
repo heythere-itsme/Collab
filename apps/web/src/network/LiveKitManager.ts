@@ -1,9 +1,10 @@
 /**
  * @fileoverview LiveKit WebRTC manager handling token exchange, room connection,
- * microphone publishing with listen-only fallback, remote audio attachment, and
- * 20Hz unreliable DataChannel position broadcasting with stationary throttling.
+ * microphone publishing with listen-only fallback, spatialized remote audio via
+ * `SpatialAudioEngine`, and 20Hz unreliable DataChannel position broadcasting.
  * @module @collab/web/network/LiveKitManager
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
+ * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
  */
 
 import {
@@ -15,6 +16,7 @@ import {
   type RemoteTrackPublication,
 } from 'livekit-client';
 import { PHYSICS_CONFIG, TICK_INTERVAL_MS } from '../config/physics.config';
+import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
 import { useRoomStore } from '../store/useRoomStore';
 import { getServerUrl, socketClient } from './SocketClient';
 
@@ -96,7 +98,6 @@ interface TokenApiResponse {
 export class LiveKitManager {
   private room: Room | null = null;
   private broadcastTimer: number | null = null;
-  private audioElements = new Map<string, HTMLMediaElement>();
   private seq = 0;
   private lastSentX = Number.NaN;
   private lastSentY = Number.NaN;
@@ -108,6 +109,12 @@ export class LiveKitManager {
    * listen-only on `NotAllowedError`), and begins 20Hz position broadcasting.
    */
   async join(roomName: string, identity: string, displayName: string): Promise<void> {
+    // Trigger AudioContext resume synchronously within the user gesture stack
+    // before any `await` so Chromium permits spatialized Web Audio playback.
+    void spatialAudioEngine.unlock().catch(() => {
+      // Errors surface later when attaching tracks if Web Audio is unavailable.
+    });
+
     await this.leave();
 
     const store = useRoomStore.getState();
@@ -162,6 +169,8 @@ export class LiveKitManager {
       store.setRoomName(data.roomName);
       store.setConnectionStatus('connected', null);
 
+      spatialAudioEngine.setListenerPosition(store.localPosition.x, store.localPosition.y);
+
       this.resetBroadcastState();
       this.startBroadcastLoop();
     } catch (error) {
@@ -192,11 +201,7 @@ export class LiveKitManager {
   async leave(): Promise<void> {
     this.stopBroadcastLoop();
     socketClient.disconnect();
-
-    for (const element of this.audioElements.values()) {
-      element.remove();
-    }
-    this.audioElements.clear();
+    spatialAudioEngine.clearPeers();
 
     if (this.room) {
       const activeRoom = this.room;
@@ -221,9 +226,12 @@ export class LiveKitManager {
 
       // WHY: Monotonic sequence filtering inside `applyRemotePosition` drops
       // stale or reordered packets inherent to lossy WebRTC DataChannels.
-      useRoomStore
+      const applied = useRoomStore
         .getState()
         .applyRemotePosition(participant.identity, packet.x, packet.y, packet.seq, packet.ts);
+      if (applied) {
+        spatialAudioEngine.setPeerPosition(participant.identity, packet.x, packet.y);
+      }
     });
 
     room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
@@ -236,40 +244,41 @@ export class LiveKitManager {
     });
 
     room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
+      spatialAudioEngine.removePeer(participant.identity);
       useRoomStore.getState().removeRemotePeer(participant.identity);
     });
 
     room.on(
       RoomEvent.TrackSubscribed,
-      (track: RemoteTrack, publication: RemoteTrackPublication) => {
+      (
+        track: RemoteTrack,
+        _publication: RemoteTrackPublication,
+        participant: RemoteParticipant,
+      ) => {
         if (track.kind !== Track.Kind.Audio) {
           return;
         }
-        const element = track.attach();
-        element.setAttribute('data-track-sid', publication.trackSid);
-        element.style.display = 'none';
-        document.body.appendChild(element);
-        this.audioElements.set(publication.trackSid, element);
+        spatialAudioEngine.attachPeerTrack(participant.identity, track.mediaStreamTrack);
       },
     );
 
     room.on(
       RoomEvent.TrackUnsubscribed,
-      (track: RemoteTrack, publication: RemoteTrackPublication) => {
+      (
+        track: RemoteTrack,
+        _publication: RemoteTrackPublication,
+        participant: RemoteParticipant,
+      ) => {
         if (track.kind !== Track.Kind.Audio) {
           return;
         }
-        track.detach();
-        const existing = this.audioElements.get(publication.trackSid);
-        if (existing) {
-          existing.remove();
-          this.audioElements.delete(publication.trackSid);
-        }
+        spatialAudioEngine.detachPeerTrack(participant.identity, track.mediaStreamTrack.id);
       },
     );
 
     room.on(RoomEvent.Disconnected, () => {
       this.stopBroadcastLoop();
+      spatialAudioEngine.clearPeers();
       useRoomStore.getState().resetSession();
     });
   }

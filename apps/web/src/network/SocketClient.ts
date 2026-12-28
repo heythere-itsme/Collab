@@ -3,10 +3,12 @@
  * roster snapshots synchronized into `useRoomStore`.
  * @module @collab/web/network/SocketClient
  * @see Step 1.4 — 20Hz DataChannel avatar sync and LiveKit audio
+ * @see Step 2.1 — 3D HRTF PannerNode spatial audio engine
  */
 
 import type { RoomJoinEvent, RoomLeaveEvent, RoomSnapshotEvent } from '@collab/shared';
 import { io, type Socket } from 'socket.io-client';
+import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
 import { useRoomStore } from '../store/useRoomStore';
 
 /** Default backend server URL used when `VITE_SERVER_URL` is not configured. */
@@ -57,24 +59,41 @@ export class SocketClient {
       const store = useRoomStore.getState();
       for (const member of event.members) {
         if (member.userId !== userId) {
+          const hadPacket = (store.remotePeers[member.userId]?.lastSeq ?? -1) >= 0;
           store.upsertRemotePeer({
             userId: member.userId,
             displayName: member.displayName,
             x: member.transform.position.x,
             y: member.transform.position.y,
           });
+          if (!hadPacket) {
+            spatialAudioEngine.setPeerPosition(
+              member.userId,
+              member.transform.position.x,
+              member.transform.position.y,
+            );
+          }
         }
       }
     });
 
     socket.on('room:join', (event: RoomJoinEvent) => {
       if (event.member.userId !== userId) {
-        useRoomStore.getState().upsertRemotePeer({
+        const store = useRoomStore.getState();
+        const hadPacket = (store.remotePeers[event.member.userId]?.lastSeq ?? -1) >= 0;
+        store.upsertRemotePeer({
           userId: event.member.userId,
           displayName: event.member.displayName,
           x: event.member.transform.position.x,
           y: event.member.transform.position.y,
         });
+        if (!hadPacket) {
+          spatialAudioEngine.setPeerPosition(
+            event.member.userId,
+            event.member.transform.position.x,
+            event.member.transform.position.y,
+          );
+        }
       }
     });
 
