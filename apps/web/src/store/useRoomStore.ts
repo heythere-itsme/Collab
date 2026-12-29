@@ -143,6 +143,14 @@ export interface RoomStoreState {
   mentionCounts: Record<ChatChannel, number>;
   unreadMessageIds: Record<string, ChatChannel>;
   mentionChimeEnabled: boolean;
+  noiseSuppression: boolean;
+  pushToTalkEnabled: boolean;
+  pushToTalkKey: string;
+  masterVolume: number;
+  ecoModeEnabled: boolean;
+  reducedMotionPref: boolean;
+  showTimezoneOnHover: boolean;
+  profileSettingsOpen: boolean;
 
   // F1.4 Share & deep links
   inviteBannerError: string | null;
@@ -189,6 +197,7 @@ export interface RoomStoreState {
 
   // Actions
   setRoomName: (roomName: string) => void;
+  setIdentity: (identity: string) => void;
   setDisplayName: (displayName: string) => void;
   setConnectionStatus: (status: ConnectionStatus, error?: string | null) => void;
   setMuted: (muted: boolean) => void;
@@ -227,6 +236,17 @@ export interface RoomStoreState {
   setMessagePinned: (messageId: string, pinned: boolean) => void;
   setChatError: (error: string | null) => void;
   toggleMentionChime: () => void;
+  setMentionChimeEnabled: (enabled: boolean) => void;
+  setAudioPrefs: (patch: {
+    noiseSuppression?: boolean;
+    pushToTalkEnabled?: boolean;
+    pushToTalkKey?: string;
+    masterVolume?: number;
+    ecoModeEnabled?: boolean;
+    reducedMotionPref?: boolean;
+    showTimezoneOnHover?: boolean;
+  }) => void;
+  setProfileSettingsOpen: (open: boolean) => void;
 
   setInviteBannerError: (error: string | null) => void;
   setDeepLinkSpawn: (spawn: { readonly x: number; readonly y: number } | null) => void;
@@ -326,6 +346,14 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   mentionCounts: { ...EMPTY_CHANNEL_COUNTS },
   unreadMessageIds: {},
   mentionChimeEnabled: true,
+  noiseSuppression: true,
+  pushToTalkEnabled: false,
+  pushToTalkKey: 'KeyV',
+  masterVolume: 1,
+  ecoModeEnabled: false,
+  reducedMotionPref: false,
+  showTimezoneOnHover: true,
+  profileSettingsOpen: false,
 
   inviteBannerError: null,
   deepLinkSpawn: null,
@@ -364,6 +392,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   remotePeers: {},
 
   setRoomName: (roomName) => set({ roomName }),
+  setIdentity: (identity) => set({ identity }),
   setDisplayName: (displayName) => set({ displayName }),
   setConnectionStatus: (connectionStatus, error = null) => set({ connectionStatus, error }),
   setMuted: (isMuted) => set({ isMuted }),
@@ -562,6 +591,18 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   setChatError: (chatError) => set({ chatError }),
   toggleMentionChime: () =>
     set((state) => ({ mentionChimeEnabled: !state.mentionChimeEnabled })),
+  setMentionChimeEnabled: (mentionChimeEnabled) => set({ mentionChimeEnabled }),
+  setAudioPrefs: (patch) =>
+    set((state) => ({
+      noiseSuppression: patch.noiseSuppression ?? state.noiseSuppression,
+      pushToTalkEnabled: patch.pushToTalkEnabled ?? state.pushToTalkEnabled,
+      pushToTalkKey: patch.pushToTalkKey ?? state.pushToTalkKey,
+      masterVolume: patch.masterVolume ?? state.masterVolume,
+      ecoModeEnabled: patch.ecoModeEnabled ?? state.ecoModeEnabled,
+      reducedMotionPref: patch.reducedMotionPref ?? state.reducedMotionPref,
+      showTimezoneOnHover: patch.showTimezoneOnHover ?? state.showTimezoneOnHover,
+    })),
+  setProfileSettingsOpen: (profileSettingsOpen) => set({ profileSettingsOpen }),
 
   setInviteBannerError: (inviteBannerError) => set({ inviteBannerError }),
   setDeepLinkSpawn: (deepLinkSpawn) => set({ deepLinkSpawn }),

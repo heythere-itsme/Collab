@@ -20,9 +20,20 @@ import {
   validatorCompiler,
 } from 'fastify-type-provider-zod';
 import { pathToFileURL } from 'node:url';
+import {
+  createSupabaseTokenVerifier,
+  type SupabaseTokenVerifier,
+} from './auth/verifySupabaseToken.js';
 import { loadEnv, type ServerEnv } from './config/env.js';
+import {
+  createRoomAccessRepository,
+  type RoomAccessRepository,
+} from './db/roomAccessRepository.js';
+import { createSupabaseAdminClient } from './db/supabaseAdmin.js';
+import { createSupabaseUserRepository, type UserRepository } from './db/userRepository.js';
 import { createInviteStore, inviteRoute, type InviteStore } from './routes/invite.route.js';
 import { postersRoute } from './routes/posters.route.js';
+import { profileRoute } from './routes/profile.route.js';
 import { tokenRoute } from './routes/token.route.js';
 import type { ChatSocketOptions } from './sockets/chat.socket.js';
 import { attachRoomSocketServer, type RoomSocketOptions } from './sockets/room.socket.js';
@@ -34,11 +45,18 @@ export function parseRoomEvent(payload: unknown): RoomEvent {
   return RoomEventSchema.parse(payload);
 }
 
+export interface SupabaseBuildOverrides {
+  readonly authVerifier?: SupabaseTokenVerifier | null;
+  readonly userRepo?: UserRepository | null;
+  readonly roomAccessRepo?: RoomAccessRepository | null;
+}
+
 export async function buildServer(
   env: ServerEnv,
   chatOptions?: ChatSocketOptions,
   roomOptions?: Omit<RoomSocketOptions, 'corsOrigins' | 'chat'>,
   inviteOptions?: { readonly now?: () => number; readonly inviteStore?: InviteStore },
+  supabaseOverrides?: SupabaseBuildOverrides,
 ): Promise<FastifyInstance> {
   const app = Fastify({
     logger: env.NODE_ENV !== 'test',
@@ -55,7 +73,7 @@ export async function buildServer(
 
   await app.register(cors, {
     origin: [...env.CORS_ORIGINS],
-    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
   });
 
@@ -94,26 +112,68 @@ export async function buildServer(
 
   app.get('/health', async () => ({ status: 'ok' }));
 
+  const supabaseAdmin = createSupabaseAdminClient(env);
+  const userRepo =
+    supabaseOverrides?.userRepo !== undefined
+      ? supabaseOverrides.userRepo
+      : supabaseAdmin
+        ? createSupabaseUserRepository(supabaseAdmin, {
+            ...(roomOptions?.now ? { now: roomOptions.now } : {}),
+          })
+        : null;
+  const roomAccessRepo =
+    supabaseOverrides?.roomAccessRepo !== undefined
+      ? supabaseOverrides.roomAccessRepo
+      : supabaseAdmin
+        ? createRoomAccessRepository(supabaseAdmin)
+        : null;
+  const authVerifier =
+    supabaseOverrides?.authVerifier !== undefined
+      ? supabaseOverrides.authVerifier
+      : supabaseAdmin
+        ? createSupabaseTokenVerifier({
+            client: supabaseAdmin,
+            ...(userRepo ? { isSuspended: (uid) => userRepo.isSuspended(uid) } : {}),
+            ...(roomOptions?.now ? { now: roomOptions.now } : {}),
+          })
+        : null;
+
   const accessStore =
     roomOptions?.accessStore ??
     new RoomAccessStore(env.LIVEKIT_API_SECRET, {
       ...(roomOptions?.now ? { now: roomOptions.now } : {}),
+      ...(roomAccessRepo
+        ? {
+            persistence: {
+              persistCreator: roomAccessRepo.persistCreator,
+              persistRoleUpsert: roomAccessRepo.persistRoleUpsert,
+              persistRoleDelete: roomAccessRepo.persistRoleDelete,
+              persistBan: roomAccessRepo.persistBan,
+              persistUnban: roomAccessRepo.persistUnban,
+              persistAudit: roomAccessRepo.persistAudit,
+            },
+          }
+        : {}),
     });
 
-  const { privateRoomRelay } = attachRoomSocketServer(app.server, {
-    corsOrigins: env.CORS_ORIGINS,
-    accessStore,
-    ...(chatOptions ? { chat: chatOptions } : {}),
-    ...roomOptions,
-    privateRooms: {
-      ...roomOptions?.privateRooms,
-      livekit: {
-        url: env.LIVEKIT_URL,
-        apiKey: env.LIVEKIT_API_KEY,
-        apiSecret: env.LIVEKIT_API_SECRET,
+  const { privateRoomRelay, disconnectUserEverywhere, applyExternalBlockChange } =
+    attachRoomSocketServer(app.server, {
+      corsOrigins: env.CORS_ORIGINS,
+      accessStore,
+      authVerifier,
+      userRepo,
+      roomAccessRepo,
+      ...(chatOptions ? { chat: chatOptions } : {}),
+      ...roomOptions,
+      privateRooms: {
+        ...roomOptions?.privateRooms,
+        livekit: {
+          url: env.LIVEKIT_URL,
+          apiKey: env.LIVEKIT_API_KEY,
+          apiSecret: env.LIVEKIT_API_SECRET,
+        },
       },
-    },
-  });
+    });
 
   const inviteStore =
     inviteOptions?.inviteStore ??
@@ -124,10 +184,11 @@ export async function buildServer(
       },
     });
 
-  await app.register(tokenRoute, { env, accessStore });
+  await app.register(tokenRoute, { env, accessStore, authVerifier, roomAccessRepo });
   await app.register(inviteRoute, {
     env,
     inviteStore,
+    authVerifier,
     // R1.4: Require Creator / `manage_invites` or active private-zone access when a room is live.
     canMintInvite: (roomName, zoneId, createdBy) => {
       if (!accessStore.getCreatorId(roomName)) return true;
@@ -137,7 +198,15 @@ export async function buildServer(
       );
     },
   });
-  await app.register(postersRoute);
+  await app.register(postersRoute, { authVerifier });
+  await app.register(profileRoute, {
+    verifier: authVerifier,
+    userRepo,
+    onAccountDeleted: async (userId) => {
+      await disconnectUserEverywhere(userId);
+    },
+    onBlockChanged: applyExternalBlockChange,
+  });
 
   return app;
 }

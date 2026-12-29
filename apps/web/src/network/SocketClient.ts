@@ -34,6 +34,7 @@ import type {
 } from '@collab/shared';
 import { io, type Socket } from 'socket.io-client';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
+import { getSupabaseAccessToken } from '../lib/supabaseClient';
 import { useRoomStore } from '../store/useRoomStore';
 
 /** Default backend server URL used when `VITE_SERVER_URL` is not configured. */
@@ -118,6 +119,13 @@ export class SocketClient {
       transports: ['websocket', 'polling'],
       withCredentials: true,
       autoConnect: true,
+      auth: (cb) => {
+        // WHY (DB1.5): Dynamically attach the freshest Supabase JWT on initial
+        // connect and every silent Socket.IO reconnection.
+        void getSupabaseAccessToken()
+          .then((token) => cb(token ? { accessToken: token } : {}))
+          .catch(() => cb({}));
+      },
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 500,

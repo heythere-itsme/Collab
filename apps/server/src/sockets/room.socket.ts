@@ -23,6 +23,13 @@ import {
 import type { Server as HttpServer } from 'node:http';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { z } from 'zod';
+import {
+  createSocketAuthMiddleware,
+  type SupabaseTokenVerifier,
+  type VerifiedAuthContext,
+} from '../auth/verifySupabaseToken.js';
+import type { RoomAccessRepository } from '../db/roomAccessRepository.js';
+import type { UserRepository } from '../db/userRepository.js';
 import { RoomAccessStore } from '../state/roomAccessStore.js';
 import { createMutualBlockRelay } from './block.socket.js';
 import {
@@ -81,6 +88,9 @@ const ActivityPayloadSchema = z.object({
 export interface RoomSocketOptions {
   readonly corsOrigins: readonly string[];
   readonly accessStore?: RoomAccessStore;
+  readonly authVerifier?: SupabaseTokenVerifier | null;
+  readonly userRepo?: UserRepository | null;
+  readonly roomAccessRepo?: RoomAccessRepository | null;
   readonly chat?: ChatSocketOptions;
   readonly privateRooms?: PrivateRoomRelayOptions;
   readonly pingIntervalMs?: number;
@@ -94,6 +104,8 @@ export interface AttachedRoomSocketServer {
   readonly io: SocketIOServer;
   readonly privateRoomRelay: PrivateRoomRelay;
   readonly accessStore: RoomAccessStore;
+  readonly disconnectUserEverywhere: (userId: string) => Promise<void>;
+  readonly applyExternalBlockChange: (blockerId: string, blockedId: string, added: boolean) => void;
 }
 
 function makeUserKey(roomId: string, userId: string): string {
@@ -118,6 +130,12 @@ export function attachRoomSocketServer(
     },
   });
 
+  // WHY (DB1.4): Enforce Supabase JWT verification during the Socket.IO
+  // handshake whenever Supabase mode is active.
+  if (options.authVerifier) {
+    io.use(createSocketAuthMiddleware(options.authVerifier));
+  }
+
   const rooms = new Map<string, Map<string, RoomMember>>();
   const memberships = new Map<string, ActiveSocketMembership>();
   const userToSocket = new Map<string, string>();
@@ -133,6 +151,15 @@ export function attachRoomSocketServer(
   const blockRelay = createMutualBlockRelay(io, memberships, {
     onPairChanged: (roomId) => {
       privateRoomRelayRef?.syncIsolation(roomId);
+    },
+    onBlockPersisted: (initiatorId, targetUserId, added) => {
+      if (!options.userRepo) return;
+      const task = added
+        ? options.userRepo.addBlock(initiatorId, targetUserId)
+        : options.userRepo.removeBlock(initiatorId, targetUserId);
+      void task.catch((err: unknown) => {
+        console.warn('[block] persist failed:', err instanceof Error ? err.message : String(err));
+      });
     },
   });
 
@@ -259,6 +286,10 @@ export function attachRoomSocketServer(
 
     userToSocket.delete(userKey);
     privateRoomRelay.onUserLeave(membership.roomId, membership.userId, isReconnectSwap);
+    if (!isReconnectSwap && options.userRepo) {
+      // WHY (DB1.2): Flush the user's coalesced last position strictly on leave/disconnect.
+      void options.userRepo.flushUserCheckpoint(membership.userId).catch(() => undefined);
+    }
 
     const roomMembers = rooms.get(membership.roomId);
     if (roomMembers) {
@@ -297,6 +328,7 @@ export function attachRoomSocketServer(
     clearInterval(reaperTimer);
     privateRoomRelay.dispose();
     postersRelay.dispose();
+    options.userRepo?.dispose();
   });
 
   io.on('connection', (socket: Socket) => {
@@ -323,110 +355,143 @@ export function attachRoomSocketServer(
           return;
         }
 
-        const { roomId, userId, displayName, colorHex, transform, creatorToken } = parsed.data;
+        const { roomId, displayName, colorHex, transform, creatorToken } = parsed.data;
+        // WHY (DB1.4): Bind verified JWT `userId` and ignore any client-supplied userId.
+        const socketAuth = socket.data.auth as VerifiedAuthContext | undefined;
+        const userId = socketAuth?.userId ?? parsed.data.userId;
 
-        // R1.4: Enforce persistent bans and kick rejoin cooldowns on Socket.IO handshake.
-        const restriction = accessStore.checkJoinRestriction(roomId, userId);
-        if (!restriction.allowed) {
-          ack?.({ ok: false, error: restriction.reason });
+        const completeJoin = (): void => {
+          // R1.4: Enforce persistent bans and kick rejoin cooldowns on Socket.IO handshake.
+          const restriction = accessStore.checkJoinRestriction(roomId, userId);
+          if (!restriction.allowed) {
+            ack?.({ ok: false, error: restriction.reason });
+            return;
+          }
+
+          const timestamp = now();
+          lastSeenAt.set(socket.id, timestamp);
+
+          const prevMembership = memberships.get(socket.id);
+          if (prevMembership && prevMembership.roomId !== roomId) {
+            chatRelay.cleanupSocket(socket.id);
+            removeMembershipBySocketId(socket.id, true, false);
+          }
+
+          const userKey = makeUserKey(roomId, userId);
+          const existingSocketId = userToSocket.get(userKey);
+          const isReconnectReplacement =
+            existingSocketId !== undefined && existingSocketId !== socket.id;
+          if (isReconnectReplacement && existingSocketId) {
+            chatRelay.cleanupSocket(existingSocketId);
+            memberships.delete(existingSocketId);
+            lastSeenAt.delete(existingSocketId);
+            const oldSocket = io.sockets.sockets.get(existingSocketId);
+            if (oldSocket) {
+              void oldSocket.leave(roomId);
+              oldSocket.disconnect(true);
+            }
+          }
+
+          let roomMembers = rooms.get(roomId);
+          if (!roomMembers) {
+            roomMembers = new Map<string, RoomMember>();
+            rooms.set(roomId, roomMembers);
+          }
+
+          const existingMember = roomMembers.get(userId);
+          const rawPos = transform?.position ?? existingMember?.transform.position ?? { x: 1280, y: 896 };
+          const enforced = privateRoomRelay.enforceMovement(roomId, userId, rawPos);
+          const member: RoomMember = {
+            userId,
+            displayName,
+            ...(colorHex !== undefined ? { colorHex } : {}),
+            transform: {
+              ...(transform ?? existingMember?.transform ?? {}),
+              position: enforced.position,
+            },
+            seatId: existingMember?.seatId ?? null,
+            joinedAt: existingMember?.joinedAt ?? timestamp,
+            activityStatus: existingMember?.activityStatus ?? 'working',
+            lastActiveAt: existingMember?.lastActiveAt ?? timestamp,
+          };
+
+          roomMembers.set(userId, member);
+          memberships.set(socket.id, { socketId: socket.id, roomId, userId });
+          userToSocket.set(userKey, socket.id);
+
+          const creatorInfo = accessStore.ensureMemberOnJoin(roomId, userId, creatorToken);
+
+          void socket.join(roomId);
+
+          privateRoomRelay.onUserJoin(socket, roomId, userId, enforced.position);
+          emitSnapshotToSocket(socket, roomId, userId);
+          rolesRelay.broadcastAccessSnapshot(roomId);
+          socket.emit('posters:snapshot', {
+            roomId,
+            posters: postersRelay.getPostersForRoom(roomId),
+          });
+          socket.emit('block:state', {
+            blockedByMe: blockRelay.getBlockedByUser(roomId, userId),
+            mutuallyBlocked: blockRelay.getMutuallyBlockedPeers(roomId, userId),
+          });
+
+          if (!isReconnectReplacement && !existingMember) {
+            const joinEvent: RoomJoinEvent = {
+              type: 'room:join',
+              roomId,
+              member,
+              timestamp,
+            };
+            const joinZone = privateRoomRelay.getPrivateZoneOfUser(roomId, userId);
+            const isHiddenJoin = Boolean(joinZone && privateRoomRelay.isZoneLocked(roomId, joinZone));
+            for (const [candidateSocketId, candidate] of memberships) {
+              if (candidate.roomId !== roomId || candidateSocketId === socket.id) continue;
+              if (
+                isHiddenJoin &&
+                joinZone &&
+                !privateRoomRelay.isAuthorizedForZone(roomId, joinZone, candidate.userId)
+              ) {
+                continue;
+              }
+              io.to(candidateSocketId).emit('room:join', joinEvent);
+              io.to(candidateSocketId).emit('room:event', joinEvent);
+            }
+          }
+
+          ack?.({
+            ok: true,
+            isCreator: creatorInfo.isCreator,
+            ...(creatorInfo.issuedCreatorToken ? { creatorToken: creatorInfo.issuedCreatorToken } : {}),
+          });
+        };
+
+        if (!options.roomAccessRepo && !options.userRepo) {
+          completeJoin();
           return;
         }
 
-        const timestamp = now();
-        lastSeenAt.set(socket.id, timestamp);
-
-        const prevMembership = memberships.get(socket.id);
-        if (prevMembership && prevMembership.roomId !== roomId) {
-          chatRelay.cleanupSocket(socket.id);
-          removeMembershipBySocketId(socket.id, true, false);
-        }
-
-        const userKey = makeUserKey(roomId, userId);
-        const existingSocketId = userToSocket.get(userKey);
-        const isReconnectReplacement =
-          existingSocketId !== undefined && existingSocketId !== socket.id;
-        if (isReconnectReplacement && existingSocketId) {
-          chatRelay.cleanupSocket(existingSocketId);
-          memberships.delete(existingSocketId);
-          lastSeenAt.delete(existingSocketId);
-          const oldSocket = io.sockets.sockets.get(existingSocketId);
-          if (oldSocket) {
-            void oldSocket.leave(roomId);
-            oldSocket.disconnect(true);
-          }
-        }
-
-        let roomMembers = rooms.get(roomId);
-        if (!roomMembers) {
-          roomMembers = new Map<string, RoomMember>();
-          rooms.set(roomId, roomMembers);
-        }
-
-        const existingMember = roomMembers.get(userId);
-        const rawPos = transform?.position ?? existingMember?.transform.position ?? { x: 1280, y: 896 };
-        const enforced = privateRoomRelay.enforceMovement(roomId, userId, rawPos);
-        const member: RoomMember = {
-          userId,
-          displayName,
-          ...(colorHex !== undefined ? { colorHex } : {}),
-          transform: {
-            ...(transform ?? existingMember?.transform ?? {}),
-            position: enforced.position,
-          },
-          seatId: existingMember?.seatId ?? null,
-          joinedAt: existingMember?.joinedAt ?? timestamp,
-          activityStatus: existingMember?.activityStatus ?? 'working',
-          lastActiveAt: existingMember?.lastActiveAt ?? timestamp,
-        };
-
-        roomMembers.set(userId, member);
-        memberships.set(socket.id, { socketId: socket.id, roomId, userId });
-        userToSocket.set(userKey, socket.id);
-
-        const creatorInfo = accessStore.ensureMemberOnJoin(roomId, userId, creatorToken);
-
-        void socket.join(roomId);
-
-        privateRoomRelay.onUserJoin(socket, roomId, userId, enforced.position);
-        emitSnapshotToSocket(socket, roomId, userId);
-        rolesRelay.broadcastAccessSnapshot(roomId);
-        socket.emit('posters:snapshot', {
-          roomId,
-          posters: postersRelay.getPostersForRoom(roomId),
-        });
-        socket.emit('block:state', {
-          blockedByMe: blockRelay.getBlockedByUser(roomId, userId),
-          mutuallyBlocked: blockRelay.getMutuallyBlockedPeers(roomId, userId),
-        });
-
-        if (!isReconnectReplacement && !existingMember) {
-          const joinEvent: RoomJoinEvent = {
-            type: 'room:join',
-            roomId,
-            member,
-            timestamp,
-          };
-          const joinZone = privateRoomRelay.getPrivateZoneOfUser(roomId, userId);
-          const isHiddenJoin = Boolean(joinZone && privateRoomRelay.isZoneLocked(roomId, joinZone));
-          for (const [candidateSocketId, candidate] of memberships) {
-            if (candidate.roomId !== roomId || candidateSocketId === socket.id) continue;
-            if (
-              isHiddenJoin &&
-              joinZone &&
-              !privateRoomRelay.isAuthorizedForZone(roomId, joinZone, candidate.userId)
-            ) {
-              continue;
+        void (async () => {
+          try {
+            if (options.roomAccessRepo) {
+              await options.roomAccessRepo.hydrateRoom(roomId, accessStore);
+              const dbBan = await options.roomAccessRepo.checkActiveBan(roomId, userId);
+              if (dbBan.banned) {
+                ack?.({ ok: false, error: dbBan.reason });
+                return;
+              }
             }
-            io.to(candidateSocketId).emit('room:join', joinEvent);
-            io.to(candidateSocketId).emit('room:event', joinEvent);
+            if (options.userRepo) {
+              const pairs = await options.userRepo.getSymmetricBlockPairsForUsers([userId]);
+              for (const pair of pairs) {
+                blockRelay.seedBlockPair(roomId, pair.blockerId, pair.blockedId);
+              }
+              privateRoomRelay.syncIsolation(roomId);
+            }
+            completeJoin();
+          } catch {
+            completeJoin();
           }
-        }
-
-        ack?.({
-          ok: true,
-          isCreator: creatorInfo.isCreator,
-          ...(creatorInfo.issuedCreatorToken ? { creatorToken: creatorInfo.issuedCreatorToken } : {}),
-        });
+        })();
       },
     );
 
@@ -586,6 +651,12 @@ export function attachRoomSocketServer(
           membership.roomId,
           membership.userId,
         );
+        // WHY (DB1.2): Record latest position in memory only; never issues a DB write per 20Hz tick.
+        options.userRepo?.recordCheckpoint(membership.userId, {
+          zoneId: senderPrivateZone ?? null,
+          x: resolvedTransform.position.x,
+          y: resolvedTransform.position.y,
+        });
         const prevPrivateZone = enforced.previousZoneId ?? null;
         const senderLocked = Boolean(
           senderPrivateZone && privateRoomRelay.isZoneLocked(membership.roomId, senderPrivateZone),
@@ -655,5 +726,42 @@ export function attachRoomSocketServer(
     });
   });
 
-  return { io, privateRoomRelay, accessStore };
+  const disconnectUserEverywhere = async (userId: string): Promise<void> => {
+    const activeRooms = new Set<string>();
+    for (const m of memberships.values()) {
+      if (m.userId === userId) activeRooms.add(m.roomId);
+    }
+    for (const roomId of activeRooms) {
+      disconnectUser(roomId, userId);
+    }
+    await Promise.allSettled(
+      Array.from(activeRooms).map((roomId) =>
+        privateRoomRelay.isolation.removeParticipant(roomId, userId),
+      ),
+    );
+  };
+
+  const applyExternalBlockChange = (blockerId: string, blockedId: string, added: boolean): void => {
+    const affectedRooms = new Set<string>();
+    for (const m of memberships.values()) {
+      if (m.userId === blockerId || m.userId === blockedId) {
+        affectedRooms.add(m.roomId);
+      }
+    }
+    for (const roomId of affectedRooms) {
+      if (added) {
+        blockRelay.addBlock(roomId, blockerId, blockedId, true);
+      } else {
+        blockRelay.removeBlock(roomId, blockerId, blockedId, true);
+      }
+    }
+  };
+
+  return {
+    io,
+    privateRoomRelay,
+    accessStore,
+    disconnectUserEverywhere,
+    applyExternalBlockChange,
+  };
 }

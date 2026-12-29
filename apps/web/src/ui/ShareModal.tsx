@@ -9,6 +9,7 @@
 
 import type { CreateInviteLinkResponse } from '@collab/shared';
 import { useState, type ReactElement } from 'react';
+import { buildAuthHeaders } from '../lib/supabaseClient';
 import { liveKitManager } from '../network/LiveKitManager';
 import { getServerUrl } from '../network/SocketClient';
 import { useRoomStore } from '../store/useRoomStore';
@@ -76,9 +77,10 @@ export function ShareModal({ onClose }: ShareModalProps): ReactElement {
     if (!currentZone) return;
     setMinting(true);
     try {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch(`${getServerUrl()}/api/invites`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           roomName,
           zoneId: currentZone.zoneId,

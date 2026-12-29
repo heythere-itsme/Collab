@@ -9,7 +9,9 @@
 
 import type { ValidateInviteResponse } from '@collab/shared';
 import { useEffect, type ReactElement } from 'react';
+import { buildAuthHeaders } from './lib/supabaseClient';
 import { getServerUrl } from './network/SocketClient';
+import { useAuthStore } from './store/useAuthStore';
 import { useRoomStore } from './store/useRoomStore';
 import { AudioResumeBanner } from './ui/AudioResumeBanner';
 import { BasicHud } from './ui/BasicHud';
@@ -28,6 +30,7 @@ import { ModerationQueueDrawer } from './ui/ModerationQueueDrawer';
 import { PasscodeGateDialog } from './ui/PasscodeGateDialog';
 import { PosterViewerModal } from './ui/PosterViewerModal';
 import { PrivateRoomControls } from './ui/PrivateRoomControls';
+import { ProfileSettingsModal } from './ui/ProfileSettingsModal';
 import { ReportModal } from './ui/ReportModal';
 import { RolesManagerModal } from './ui/RolesManagerModal';
 import { ScreenSharePiP } from './ui/ScreenSharePiP';
@@ -47,9 +50,15 @@ export function App(): ReactElement {
   const setActiveBillboardSlot = useRoomStore((s) => s.setActiveBillboardSlot);
   const activePasscodeZoneId = useRoomStore((s) => s.activePasscodeZoneId);
   const setActivePasscodeZoneId = useRoomStore((s) => s.setActivePasscodeZoneId);
+  const profileSettingsOpen = useRoomStore((s) => s.profileSettingsOpen);
+  const setProfileSettingsOpen = useRoomStore((s) => s.setProfileSettingsOpen);
   const megaphoneBanner = useRoomStore((s) => s.megaphoneBanner);
   const serverMutedBanner = useRoomStore((s) => s.serverMutedBanner);
   const isInRoom = connectionStatus === 'connected' || connectionStatus === 'reconnecting';
+
+  useEffect(() => {
+    void useAuthStore.getState().initialize();
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -99,17 +108,19 @@ export function App(): ReactElement {
             store.setRoomName(data.roomName);
           }
           // Redeem immediately to grant server-side ACL access.
-          await fetch(
-            `${getServerUrl()}/api/invites/${encodeURIComponent(inviteToken)}/redeem`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                userId: store.identity,
-                roomName: data.roomName,
-                zoneId: data.zoneId,
-              }),
-            },
+          void buildAuthHeaders({ 'Content-Type': 'application/json' }).then((headers) =>
+            fetch(
+              `${getServerUrl()}/api/invites/${encodeURIComponent(inviteToken)}/redeem`,
+              {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  userId: store.identity,
+                  roomName: data.roomName,
+                  zoneId: data.zoneId,
+                }),
+              },
+            ),
           );
         })
         .catch(() => {
@@ -156,6 +167,9 @@ export function App(): ReactElement {
           <ReportModal />
           {rolesModalOpen && <RolesManagerModal onClose={() => setRolesModalOpen(false)} />}
           {modQueueOpen && <ModerationQueueDrawer onClose={() => setModQueueOpen(false)} />}
+          {profileSettingsOpen && (
+            <ProfileSettingsModal onClose={() => setProfileSettingsOpen(false)} />
+          )}
           {activeBillboardSlot && (
             <PosterViewerModal
               slot={activeBillboardSlot}

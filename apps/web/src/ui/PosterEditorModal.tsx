@@ -8,6 +8,7 @@
 
 import type { BillboardSlot, PosterCategory, PosterItem } from '@collab/shared';
 import { useState, type ChangeEvent, type FormEvent, type ReactElement } from 'react';
+import { buildAuthHeaders } from '../lib/supabaseClient';
 import { getServerUrl, socketClient } from '../network/SocketClient';
 import { FocusTrapModal } from './FocusTrapModal';
 
@@ -51,9 +52,10 @@ export function PosterEditorModal({
         reader.onerror = () => reject(new Error('Failed to read file'));
         reader.readAsDataURL(file);
       });
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const resp = await fetch(`${getServerUrl()}/api/posters/upload`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ base64: dataUrl, claimedMime: file.type }),
       });
       const json = (await resp.json()) as { ok: boolean; imageUrl?: string; error?: string };

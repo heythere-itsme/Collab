@@ -9,7 +9,9 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { AccessToken } from 'livekit-server-sdk';
 import { z } from 'zod';
+import { createFastifyAuthGuard, type SupabaseTokenVerifier } from '../auth/verifySupabaseToken.js';
 import type { ServerEnv } from '../config/env.js';
+import type { RoomAccessRepository } from '../db/roomAccessRepository.js';
 import type { RoomAccessStore } from '../state/roomAccessStore.js';
 
 /** LiveKit token lifetime (unit: seconds; 3600s = 1 hour). */
@@ -57,6 +59,8 @@ export const TokenResponseSchema = z.object({
 export interface TokenRouteOptions {
   readonly env: Pick<ServerEnv, 'LIVEKIT_API_KEY' | 'LIVEKIT_API_SECRET' | 'LIVEKIT_URL'>;
   readonly accessStore?: RoomAccessStore;
+  readonly authVerifier?: SupabaseTokenVerifier | null;
+  readonly roomAccessRepo?: RoomAccessRepository | null;
 }
 
 /**
@@ -65,14 +69,21 @@ export interface TokenRouteOptions {
 export const tokenRoute: FastifyPluginAsync<TokenRouteOptions> = async (fastify, options) => {
   const server = fastify.withTypeProvider<ZodTypeProvider>();
   const { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_URL } = options.env;
+  const authGuard = createFastifyAuthGuard(options.authVerifier ?? null);
 
   server.post(
     '/api/token',
     {
+      preHandler: authGuard,
       schema: {
         body: TokenRequestSchema,
         response: {
           200: TokenResponseSchema,
+          401: z.object({
+            statusCode: z.number(),
+            error: z.string(),
+            message: z.string(),
+          }),
           403: z.object({
             statusCode: z.number(),
             error: z.string(),
@@ -87,7 +98,21 @@ export const tokenRoute: FastifyPluginAsync<TokenRouteOptions> = async (fastify,
       },
     },
     async (request, reply) => {
-      const { roomName, identity, displayName } = request.body;
+      const { roomName, displayName } = request.body;
+      // WHY (DB1.4): When Supabase auth is enabled, derive LiveKit identity
+      // strictly from the verified JWT `userId` and ignore client-supplied identity.
+      const identity = request.supabaseAuth?.userId ?? request.body.identity;
+
+      if (options.roomAccessRepo) {
+        const dbBan = await options.roomAccessRepo.checkActiveBan(roomName, identity);
+        if (dbBan.banned) {
+          return reply.code(403).send({
+            statusCode: 403,
+            error: 'Forbidden',
+            message: dbBan.reason,
+          });
+        }
+      }
 
       // WHY (R1.4): Enforce persistent bans and kick rejoin cooldowns before
       // minting any LiveKit AccessToken so banned/kicked clients cannot reconnect.

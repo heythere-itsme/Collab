@@ -150,17 +150,43 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
+export interface RoomAccessPersistence {
+  readonly persistCreator?: (roomId: string, creatorId: string) => void;
+  readonly persistRoleUpsert?: (roomId: string, role: RoleDefinition) => void;
+  readonly persistRoleDelete?: (roomId: string, roleName: string) => void;
+  readonly persistBan?: (
+    roomId: string,
+    userId: string,
+    bannedBy: string | null,
+    reason: string | undefined,
+    expiresAt: number | null,
+  ) => void;
+  readonly persistUnban?: (roomId: string, userId: string) => void;
+  readonly persistAudit?: (
+    roomId: string,
+    actorId: string | null,
+    action: string,
+    targetUserId: string | null,
+    details: Record<string, string>,
+  ) => void;
+}
+
 /**
  * In-memory authoritative RBAC, Creator-token, ban, mute, and audit store.
  */
 export class RoomAccessStore {
   private readonly secret: string;
   private readonly now: () => number;
+  private readonly persistence: RoomAccessPersistence | undefined;
   private readonly rooms = new Map<string, InternalRoomAccess>();
 
-  constructor(secret: string, options: { readonly now?: () => number } = {}) {
+  constructor(
+    secret: string,
+    options: { readonly now?: () => number; readonly persistence?: RoomAccessPersistence } = {},
+  ) {
     this.secret = secret;
     this.now = options.now ?? (() => Date.now());
+    this.persistence = options.persistence;
   }
 
   private getOrCreate(roomId: string): InternalRoomAccess {
@@ -252,6 +278,7 @@ export class RoomAccessStore {
       room.creatorId = userId;
       const token = this.issueCreatorToken(roomId, userId);
       room.creatorTokenHash = hashToken(this.secret, token);
+      this.persistence?.persistCreator?.(roomId, userId);
       this.appendAudit(roomId, userId, userId, 'room:creator_assigned', userId, 'Initial room creator designated');
       return { isCreator: true, issuedCreatorToken: token };
     }
@@ -367,6 +394,7 @@ export class RoomAccessStore {
       ...(existing?.isSystem ? { isSystem: true } : {}),
     };
     room.roles.set(saved.roleId, saved);
+    this.persistence?.persistRoleUpsert?.(roomId, saved);
     this.appendAudit(roomId, actorId, actorName, existing ? 'role:updated' : 'role:created', saved.roleId, `${saved.name} (${saved.permissions.join(', ') || 'none'})`);
     return { ok: true, role: saved };
   }
@@ -385,6 +413,7 @@ export class RoomAccessStore {
     if (!role) return { ok: false, error: 'Role not found.' };
     if (role.roleId === 'role-member') return { ok: false, error: 'Default Member role cannot be deleted.' };
     room.roles.delete(roleId);
+    this.persistence?.persistRoleDelete?.(roomId, role.name);
     for (const member of room.members.values()) {
       member.roleIds.delete(roleId);
     }
@@ -508,6 +537,7 @@ export class RoomAccessStore {
     const newToken = this.issueCreatorToken(roomId, newCreatorId);
     room.creatorTokenHash = hashToken(this.secret, newToken);
     this.getOrCreateMember(room, newCreatorId);
+    this.persistence?.persistCreator?.(roomId, newCreatorId);
     this.appendAudit(roomId, actorId, actorName, 'room:ownership_transferred', newCreatorId);
     return { ok: true, newCreatorToken: newToken };
   }
@@ -572,6 +602,7 @@ export class RoomAccessStore {
       expiresAt: durationMs ? ts + durationMs : null,
     };
     room.bans.set(targetUserId, record);
+    this.persistence?.persistBan?.(roomId, targetUserId, actorId, reason, record.expiresAt);
     this.appendAudit(roomId, actorId, actorName, 'member:banned', targetUserId, reason ?? 'Banned from room');
     return record;
   }
@@ -584,6 +615,7 @@ export class RoomAccessStore {
     if (!room.bans.delete(targetUserId)) {
       return { ok: false, error: 'User is not currently banned.' };
     }
+    this.persistence?.persistUnban?.(roomId, targetUserId);
     this.appendAudit(roomId, actorId, actorName, 'member:unbanned', targetUserId);
     return { ok: true };
   }
@@ -667,6 +699,10 @@ export class RoomAccessStore {
     if (room.auditLog.length > MAX_AUDIT_LOG_ENTRIES) {
       room.auditLog.splice(0, room.auditLog.length - MAX_AUDIT_LOG_ENTRIES);
     }
+    this.persistence?.persistAudit?.(roomId, actorId, action, targetId ?? null, {
+      actorName,
+      ...(details ? { details: details.slice(0, 400) } : {}),
+    });
     return entry;
   }
 
