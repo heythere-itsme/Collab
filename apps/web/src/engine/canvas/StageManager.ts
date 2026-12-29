@@ -24,7 +24,13 @@ import {
 import type { RemotePeerState } from '../../store/useRoomStore';
 import { telemetryCollector } from '../../ui/TelemetryHud';
 import { spatialAudioEngine } from '../audio/SpatialAudioEngine';
-import { CollisionSystem } from '../physics/CollisionSystem';
+import {
+  CollisionSystem,
+} from '../physics/CollisionSystem';
+import {
+  GateTriggerController,
+  type GateTriggerPodStatus,
+} from '../physics/GateTriggerController';
 import {
   loadTiledMap,
   type ParsedFloorplan,
@@ -50,6 +56,7 @@ import {
   type OfficeSceneLayers,
   type VaultVisualState,
 } from './PixelOfficeRenderer';
+import { PrivateFogRenderer, type PodFogState } from './PrivateFogRenderer';
 import { loadPropTextures } from './PixelPropTextures';
 
 /** Extra viewport padding before culling tiles/sprites (unit: tiles; sized for 2.5D wall caps/lamps). */
@@ -112,6 +119,12 @@ export class StageManager {
   private app: Application | null = null;
   private worldContainer: Container | null = null;
   private sceneLayers: OfficeSceneLayers | null = null;
+  private privateFogRenderer: PrivateFogRenderer | null = null;
+  private readonly gateTrigger = new GateTriggerController();
+  private podStatuses: Record<string, GateTriggerPodStatus> = {};
+  private activeTriggerZoneId: string | null = null;
+  private onGateTriggerOpen: ((zoneId: string) => void) | null = null;
+  private shouldSuppressGatePrompt: (() => boolean) | null = null;
   private billboardViews: BillboardViewHandle | null = null;
   private onSelectBillboard: ((slot: BillboardSlot) => void) | null = null;
   private onSelectPeer: ((userId: string, displayName: string, clientX: number, clientY: number) => void) | null = null;
@@ -164,6 +177,10 @@ export class StageManager {
       this.standUp();
       return;
     }
+    if (this.activeTriggerZoneId && !(this.shouldSuppressGatePrompt?.() ?? false)) {
+      this.onGateTriggerOpen?.(this.activeTriggerZoneId);
+      return;
+    }
     const nearest = this.findNearestSeat();
     if (nearest) {
       this.sitAt(nearest);
@@ -206,10 +223,31 @@ export class StageManager {
       }
     }
 
+    if (this.floorplan) {
+      const triggerResult = this.gateTrigger.update({
+        position: { x: this.avatarX, y: this.avatarY },
+        nowMs: Date.now(),
+        zones: this.floorplan.privateZones,
+        podStatuses: this.podStatuses,
+        isSuppressed:
+          (this.shouldSuppressGatePrompt?.() ?? false) || this.isVideoCallActive,
+      });
+      this.activeTriggerZoneId = triggerResult.activeTriggerZoneId;
+      this.privateFogRenderer?.setViewerTriggerZone(triggerResult.activeTriggerZoneId);
+      if (triggerResult.shouldOpenZoneId) {
+        this.onGateTriggerOpen?.(triggerResult.shouldOpenZoneId);
+      }
+    }
+
     if (this.interactPrompt) {
       if (this.seatedSeatId) {
         this.interactPrompt.visible = true;
         this.interactPrompt.text = 'SEATED · WASD OR E TO STAND';
+        this.interactPrompt.position.set(Math.round(this.avatarX), Math.round(this.avatarY - 66));
+      } else if (this.activeTriggerZoneId) {
+        const z = this.zoneManager?.getZone(this.activeTriggerZoneId);
+        this.interactPrompt.visible = true;
+        this.interactPrompt.text = `[E] ENTER CODE · ${(z?.label ?? this.activeTriggerZoneId).toUpperCase()}`;
         this.interactPrompt.position.set(Math.round(this.avatarX), Math.round(this.avatarY - 66));
       } else {
         const nearest = this.findNearestSeat();
@@ -243,6 +281,8 @@ export class StageManager {
       );
     }
 
+    this.privateFogRenderer?.update(dt, this.elapsedSec, reducedMotion);
+
     this.updateViewportCulling();
     telemetryCollector.recordFrame();
 
@@ -263,12 +303,16 @@ export class StageManager {
     initialSpawnOverride?: { readonly x: number; readonly y: number } | null,
     onSelectBillboard?: (slot: BillboardSlot) => void,
     onSelectPeer?: (userId: string, displayName: string, clientX: number, clientY: number) => void,
+    onGateTriggerOpen?: (zoneId: string) => void,
+    shouldSuppressGatePrompt?: () => boolean,
   ): Promise<void> {
     this.onPositionChange = onPositionChange ?? null;
     this.onZoneChange = onZoneChange ?? null;
     this.onSeatChange = onSeatChange ?? null;
     this.onSelectBillboard = onSelectBillboard ?? null;
     this.onSelectPeer = onSelectPeer ?? null;
+    this.onGateTriggerOpen = onGateTriggerOpen ?? null;
+    this.shouldSuppressGatePrompt = shouldSuppressGatePrompt ?? null;
 
     const bgHex = resolveThemeColor('canvasBg');
     const app = new Application();
@@ -323,14 +367,31 @@ export class StageManager {
 
       const layers = buildPixelOfficeScene(floorplan, propTextures);
       this.sceneLayers = layers;
+      // WHY (P1.3): Mount `PrivateFogLayer` strictly ABOVE `YSortedWorldLayer`
+      // and `OverheadCanopyLayer` (obscuring furniture/sprites/speaking halos)
+      // and BELOW `WorldHudLayer` (keeping pod labels, lock icons & LEDs crisp).
+      this.privateFogRenderer = new PrivateFogRenderer(floorplan.privateZones);
       this.worldContainer.addChild(
         layers.floorLayer,
         layers.decalLayer,
         layers.shadowLayer,
         layers.ySortedLayer,
         layers.overheadLayer,
+        this.privateFogRenderer.container,
         layers.worldHudLayer,
       );
+
+      for (const zone of floorplan.privateZones) {
+        if (zone.kind !== 'private_invite' || !zone.doorCollider) continue;
+        const bar = layers.doorGraphics.get(zone.doorCollider.name);
+        if (bar) {
+          bar.eventMode = 'static';
+          bar.cursor = 'pointer';
+          bar.on('pointertap', () => {
+            this.onGateTriggerOpen?.(zone.zoneId);
+          });
+        }
+      }
 
       for (const seat of floorplan.interactables) {
         const cushion = layers.seatGraphics.get(seat.id);
@@ -548,6 +609,26 @@ export class StageManager {
     }
   }
 
+  setPodFogStates(states: ReadonlyMap<string, PodFogState>): void {
+    this.privateFogRenderer?.setPodStates(states);
+  }
+
+  setPodStatuses(statuses: Readonly<Record<string, GateTriggerPodStatus>>): void {
+    this.podStatuses = { ...statuses };
+  }
+
+  dismissGateTrigger(zoneId: string): void {
+    this.gateTrigger.dismiss(zoneId, Date.now());
+  }
+
+  clearGateTriggerZone(zoneId: string): void {
+    this.gateTrigger.clearZone(zoneId);
+  }
+
+  getActiveTriggerZoneId(): string | null {
+    return this.activeTriggerZoneId;
+  }
+
   updateBillboards(posters: readonly PosterItem[], placeMode: boolean): void {
     this.billboardViews?.updatePosters(posters, placeMode);
   }
@@ -627,6 +708,12 @@ export class StageManager {
         const visible = isRectVisibleInViewport(item.bounds, viewport, paddingPx);
         item.displayObject.renderable = visible;
         if (!visible) culledTiles += 1;
+      }
+    }
+    if (this.privateFogRenderer) {
+      for (const item of this.privateFogRenderer.cullables) {
+        const visible = isRectVisibleInViewport(item.bounds, viewport, paddingPx);
+        item.displayObject.renderable = visible;
       }
     }
     this.culledTiles = culledTiles;
@@ -754,6 +841,11 @@ export class StageManager {
 
     this.billboardViews?.destroy();
     this.billboardViews = null;
+
+    this.privateFogRenderer?.destroy();
+    this.privateFogRenderer = null;
+    this.gateTrigger.reset();
+    this.activeTriggerZoneId = null;
 
     if (this.sceneLayers) {
       for (const tex of this.sceneLayers.ownedTextures) {

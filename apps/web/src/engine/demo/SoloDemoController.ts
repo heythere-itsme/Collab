@@ -96,11 +96,11 @@ const DEMO_BOT_CONFIGS: readonly DemoBotConfig[] = [
     userId: 'demo-bot-booth',
     displayName: 'Sora (AI)',
     kind: 'buffer',
-    baseFreqHz: 392.0, // G4 filtered pulsing buffer inside Private Vault A
-    centerX: 256,
-    centerY: 280,
-    radiusX: 70,
-    radiusY: 50,
+    baseFreqHz: 392.0, // G4 filtered pulsing buffer inside Private Pod 1
+    centerX: 192,
+    centerY: 176,
+    radiusX: 60,
+    radiusY: 16,
     speedRadPerSec: 0.9,
     initialPhase: 2.6,
   },
@@ -231,7 +231,7 @@ export class SoloDemoController {
       channel: 'proximity',
       tags: [],
       mentions: [],
-      body: 'Offline Solo Demo active! Walk toward Marcus (behind the south wall) for occlusion muffling or enter Private Vault A to isolate Sora.',
+      body: 'Offline Solo Demo active! Walk toward Marcus (behind the reception desk) for occlusion muffling or enter Private Pod 1 to isolate Sora.',
       sentAt: this.now(),
     });
 

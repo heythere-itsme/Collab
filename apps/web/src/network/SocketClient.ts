@@ -224,9 +224,20 @@ export class SocketClient {
       useRoomStore.getState().removeRemotePeer(event.userId);
     });
 
-    // F1.2 Private room events
+    // F1.2 / P1.2 / P1.3 Private pod events & anti-peek ghost purge
     socket.on('private:state', (state: PrivateRoomState) => {
-      useRoomStore.getState().setPrivateRoomState(state);
+      const store = useRoomStore.getState();
+      store.setPrivateRoomState(state);
+      const isAuthorized = state.canEnter ?? (!state.isLocked || state.ownerId === store.identity);
+      if (state.isLocked && !isAuthorized && store.localZoneName !== state.zoneId) {
+        // Purge any cached peer sprites/coordinates previously seen inside this pod.
+        for (const [peerId, peerZone] of Object.entries(store.peerZones)) {
+          if (peerZone === state.zoneId) {
+            spatialAudioEngine.removePeer(peerId);
+          }
+        }
+        store.purgePeersInZone(state.zoneId);
+      }
     });
 
     socket.on(
@@ -455,6 +466,31 @@ export class SocketClient {
 
   claimPrivateRoom(zoneId: string): Promise<PrivateRoomActionAck> {
     return this.emitPrivateAction('private:claim', { zoneId });
+  }
+
+  setPodPasscode(
+    zoneId: string,
+    passcode: string,
+    keepOccupants = true,
+  ): Promise<PrivateRoomActionAck> {
+    return this.emitPrivateAction('private:set_passcode', { zoneId, passcode, keepOccupants });
+  }
+
+  removePodPasscode(zoneId: string, ejectOthers = false): Promise<PrivateRoomActionAck> {
+    return this.emitPrivateAction('private:remove_passcode', { zoneId, ejectOthers });
+  }
+
+  verifyPodPasscode(zoneId: string, passcode: string): Promise<PrivateRoomActionAck> {
+    return this.emitPrivateAction('private:verify_passcode', { zoneId, passcode });
+  }
+
+  updatePodSettings(payload: {
+    zoneId: string;
+    showNamesToOutsiders?: boolean;
+    allowBypassForOwnerOrInvite?: boolean;
+    allowKnocks?: boolean;
+  }): Promise<PrivateRoomActionAck> {
+    return this.emitPrivateAction('private:update_settings', payload);
   }
 
   unlockPrivateRoom(zoneId: string): Promise<PrivateRoomActionAck> {

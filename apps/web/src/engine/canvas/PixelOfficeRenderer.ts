@@ -5,14 +5,18 @@
  * - Layer 1: `FloorDecalLayer` (woven rugs, door mats, stage spotlight cones)
  * - Layer 2: `ShadowLayer` (contact AO strips, stepped oblique drop shadows)
  * - Layer 3: `YSortedWorldLayer` (extruded walls, furniture, props, avatars)
- * - Layer 4: `OverheadCanopyLayer` (wall caps, lintels, pendant lamps, frost veils)
- * - Layer 5: `WorldHudLayer` (pixel room signage, lock LEDs, nameplates)
+ * - Layer 4: `OverheadCanopyLayer` (wall caps, lintels, pendant lamps)
+ * - Layer 5: `PrivateFogLayer` (inserted by `StageManager` above canopy, below HUD)
+ * - Layer 6: `WorldHudLayer` (pixel room signage, lock LEDs, `"LOCKED • N"` badges, nameplates)
  * @module @collab/web/engine/canvas/PixelOfficeRenderer
  * @see D2.1 — Crisp pixel art pipeline & color discipline
  * @see D2.2 — Semi-3D oblique 3/4 world & strict depth sorting
  * @see D2.4 — Detailed room-by-room pixel office environments & props
+ * @see P1.1 — 4 compact passcode-gated private pods replacing 2 large vaults
+ * @see P1.3 — Rounded dark fog-of-war compatibility & animated keypad LEDs
  */
 
+import type { PodAccessMode } from '@collab/shared';
 import { Container, Graphics, Sprite, Text, Texture, TilingSprite } from 'pixi.js';
 import { COLORS, type HexColor } from '../../config/colors.config';
 import { shadeHex } from '../../config/themeBridge';
@@ -33,6 +37,7 @@ export interface VaultVisualState {
   readonly isAuthorized: boolean;
   readonly hasPendingKnocks: boolean;
   readonly occupantCount: number;
+  readonly accessMode?: PodAccessMode;
 }
 
 export interface OfficeSceneLayers {
@@ -44,7 +49,9 @@ export interface OfficeSceneLayers {
   readonly worldHudLayer: Container;
   readonly vaultVeils: Map<string, Graphics>;
   readonly vaultLeds: Map<string, Graphics>;
+  readonly vaultLedPositions: Map<string, { readonly x: number; readonly y: number }>;
   readonly vaultBadges: Map<string, Text>;
+  readonly vaultLockGlyphs: Map<string, Graphics>;
   readonly stageScreens: Graphics[];
   readonly steamPuffs: Graphics[];
   readonly spotlightCones: Graphics[];
@@ -151,7 +158,7 @@ function buildFloorPattern(zoneId: string): Texture {
       ctx.fillRect(30, 37, 12, 1);
     });
   }
-  if (zoneId === 'private-vault-a' || zoneId === 'private-vault-b') {
+  if (zoneId.startsWith('private-pod-') || zoneId === 'private-vault-a' || zoneId === 'private-vault-b') {
     return makePatternTexture(64, (ctx) => {
       ctx.fillStyle = COLORS.floorVaultA.hex;
       ctx.fillRect(0, 0, 64, 64);
@@ -245,7 +252,7 @@ function addPropSprite(
 }
 
 function renderExtrudedWall(layers: OfficeSceneLayers, wall: WorldRect): void {
-  const isVaultWall = wall.name.startsWith('vault_');
+  const isPodWall = wall.name.startsWith('vault_') || wall.name.startsWith('pod_');
   const isVideoWall = wall.name.startsWith('video_wing_');
   const isDivider = wall.name === 'lounge_divider_pillar';
 
@@ -261,7 +268,7 @@ function renderExtrudedWall(layers: OfficeSceneLayers, wall: WorldRect): void {
   const faceY = wall.y + wall.height - WALL_FACE_HEIGHT_PX;
   const faceColor = isVideoWall
     ? COLORS.floorVideoA.hex
-    : isVaultWall
+    : isPodWall
       ? COLORS.wallFill.hex
       : isDivider
         ? COLORS.woodFront.hex
@@ -275,8 +282,8 @@ function renderExtrudedWall(layers: OfficeSceneLayers, wall: WorldRect): void {
     .rect(wall.x, faceY, wall.width, WALL_FACE_HEIGHT_PX)
     .stroke({ color: COLORS.wallOutline.hex, width: 2 });
 
-  // Frosted-glass horizontal blind partitions on vault south walls.
-  if (isVaultWall && wall.width > wall.height) {
+  // Frosted-glass horizontal blind partitions on compact pod south walls (P1.1).
+  if (isPodWall && wall.name.includes('_south_') && wall.width > wall.height) {
     const gx = wall.x + 12;
     const gw = Math.max(20, wall.width - 24);
     face
@@ -285,6 +292,18 @@ function renderExtrudedWall(layers: OfficeSceneLayers, wall: WorldRect): void {
       .stroke({ color: COLORS.wallOutline.hex, width: 1 });
     for (let by = faceY + 7; by < faceY + WALL_FACE_HEIGHT_PX - 9; by += 3) {
       face.rect(gx + 1, by, gw - 2, 1).fill({ color: COLORS.uiText.hex, alpha: 0.35 });
+    }
+  }
+
+  // Acoustic slate paneling along pod interior north walls (P1.1).
+  if (isPodWall && wall.name.includes('_north') && wall.width > wall.height) {
+    for (let sx = wall.x + 36; sx < wall.x + wall.width - 36; sx += 14) {
+      face
+        .rect(sx, faceY + 2, 6, WALL_FACE_HEIGHT_PX - BASEBOARD_HEIGHT_PX - 3)
+        .fill({ color: COLORS.wallCap.hex, alpha: 0.85 });
+      face
+        .rect(sx + 6, faceY + 2, 2, WALL_FACE_HEIGHT_PX - BASEBOARD_HEIGHT_PX - 3)
+        .fill({ color: COLORS.wallOutline.hex, alpha: 0.55 });
     }
   }
 
@@ -476,12 +495,15 @@ function addRoomSignage(layers: OfficeSceneLayers, zone: PrivateZone): void {
     'cubicle-west': 'CUBICLE WING',
     'cafeteria-ne': 'CAFETERIA & CAFE',
     'lounge-sw': 'COLLAB LOUNGE',
-    'private-vault-a': 'VAULT A · PRIVATE',
-    'private-vault-b': 'VAULT B · PRIVATE',
+    'private-pod-1': 'POD 1',
+    'private-pod-2': 'POD 2',
+    'private-pod-3': 'POD 3',
+    'private-pod-4': 'POD 4',
     'video-stage-se': 'TOWN HALL STAGE',
     'video-pod-se': 'HUDDLE VIDEO POD',
   };
   const labelText = shortLabels[zone.zoneId] ?? zone.label.toUpperCase();
+  const isCompactPod = zone.kind === 'private_invite';
   const accent: HexColor =
     zone.kind === 'private_invite'
       ? COLORS.avatarRemote.hex
@@ -495,27 +517,35 @@ function addRoomSignage(layers: OfficeSceneLayers, zone: PrivateZone): void {
     style: {
       fill: COLORS.uiText.hex,
       fontFamily: 'ui-monospace, Consolas, "Courier New", monospace',
-      fontSize: 10,
+      fontSize: isCompactPod ? 9 : 10,
       fontWeight: '700',
       letterSpacing: 1,
     },
   });
   text.anchor.set(0.5, 0.5);
   const w = Math.ceil(labelText.length * 6.8 + 18);
-  const h = 20;
+  const h = isCompactPod ? 16 : 20;
   const bg = new Graphics()
     .roundRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2, 4)
     .fill({ color: COLORS.wallOutline.hex, alpha: 0.92 })
     .roundRect(-w / 2, -h / 2, w, h, 3)
-    .fill({ color: COLORS.uiPanel.hex, alpha: 0.88 })
+    .fill({ color: COLORS.uiPanel.hex, alpha: 0.92 })
     .rect(-w / 2 + 2, h / 2 - 3, w - 4, 2)
     .fill({ color: accent });
   badge.addChild(bg, text);
-  badge.position.set(Math.round(zone.bounds.x + w / 2 + 16), Math.round(zone.bounds.y + 20));
+  if (isCompactPod) {
+    // Place pod plaque strictly above north wall cap so it stays crisp over dark fog (P1.3).
+    badge.position.set(
+      Math.round(zone.bounds.x + zone.bounds.width / 2),
+      Math.round(zone.bounds.y - 34),
+    );
+  } else {
+    badge.position.set(Math.round(zone.bounds.x + w / 2 + 16), Math.round(zone.bounds.y + 20));
+  }
   layers.worldHudLayer.addChild(badge);
   layers.cullables.push({
     displayObject: badge,
-    bounds: { x: zone.bounds.x, y: zone.bounds.y, width: w + 32, height: 40 },
+    bounds: { x: badge.position.x - w, y: badge.position.y - h, width: w * 2, height: h * 2 },
   });
 }
 
@@ -543,7 +573,9 @@ export function buildPixelOfficeScene(
     worldHudLayer,
     vaultVeils: new Map(),
     vaultLeds: new Map(),
+    vaultLedPositions: new Map(),
     vaultBadges: new Map(),
+    vaultLockGlyphs: new Map(),
     stageScreens: [],
     steamPuffs: [],
     spotlightCones: [],
@@ -604,12 +636,23 @@ export function buildPixelOfficeScene(
   addWovenRug(decalLayer, 140, 1420, 168, 110, COLORS.rugTeal.hex, COLORS.rugGold.hex);
   addWovenRug(decalLayer, 460, 1420, 168, 110, COLORS.rugCoral.hex, COLORS.floorAtriumA.hex);
   addWovenRug(decalLayer, 716, 1420, 168, 110, COLORS.rugGold.hex, COLORS.rugTeal.hex);
-  // Vault welcome door mats
-  const mats = new Graphics()
-    .rect(204, 582, 104, 24)
-    .fill({ color: COLORS.avatarRemote.hex, alpha: 0.45 })
-    .rect(684, 582, 104, 24)
-    .fill({ color: COLORS.avatarRemote.hex, alpha: 0.45 });
+  // Pod welcome door mats positioned cleanly outside each compact pod gate (P1.1)
+  const mats = new Graphics();
+  for (const zone of floorplan.privateZones) {
+    if (zone.kind !== 'private_invite' || !zone.doorCollider) continue;
+    const d = zone.doorCollider;
+    mats.rect(d.x - 2, d.y + d.height + 4, d.width + 4, 18).fill({
+      color: COLORS.avatarRemote.hex,
+      alpha: 0.42,
+    });
+    // Subtle pixel outline marking the outer gateTrigger threshold pad
+    if (zone.gateTrigger) {
+      const t = zone.gateTrigger;
+      mats
+        .roundRect(t.x, t.y, t.width, t.height, 4)
+        .stroke({ color: COLORS.avatarRemote.hex, width: 1.5, alpha: 0.25 });
+    }
+  }
   decalLayer.addChild(mats);
 
   // Raised dark stage border & subtle spotlight floor cones in Town Hall Stage
@@ -683,62 +726,87 @@ export function buildPixelOfficeScene(
   addPropSprite(layers, props.propWhiteboard, 940, 1460, 1.35, 48, 12);
   addPropSprite(layers, props.propPlant, 940, 1690, 1.35, 32, 10);
 
-  // Private Vaults A & B: sleek conference tables (drawn on Decal/YSorted non-blocking backdrop) + exterior keypads
-  for (const [vx, zoneId] of [
-    [256, 'private-vault-a'],
-    [736, 'private-vault-b'],
-  ] as const) {
+  // P1.1: Furnish all 4 compact private pods (3x1 table, laptops, speakerphone, rug, mini-plant, keypad LED)
+  for (const zone of floorplan.privateZones) {
+    if (zone.kind !== 'private_invite') continue;
+    const ix = zone.bounds.x + zone.bounds.width / 2;
+    const iy = zone.bounds.y;
+
+    // Subtle interior woven rug framed neatly inside the 4 chairs around the 3x1 table
+    addWovenRug(decalLayer, ix - 64, iy + 14, 128, 60, COLORS.floorVideoA.hex, COLORS.avatarRemote.hex);
+
+    // Compact 3x1 conference table (96x32) leaving > 2 tiles spawn clearance at south gate
     const conf = new Graphics();
-    conf.roundRect(vx - 74, 168, 148, 60, 8).fill({ color: COLORS.woodDark.hex });
-    conf.roundRect(vx - 74, 168, 148, 60, 8).stroke({ color: COLORS.wallOutline.hex, width: 2 });
-    // Center speakerphone + laptops
-    conf.circle(vx, 198, 8).fill({ color: COLORS.metalDark.hex });
-    conf.circle(vx, 198, 3).fill({ color: COLORS.avatarRemote.hex });
-    conf.rect(vx - 46, 178, 18, 12).fill({ color: COLORS.monitorGlow.hex, alpha: 0.75 });
-    conf.rect(vx + 28, 178, 18, 12).fill({ color: COLORS.monitorGlow.hex, alpha: 0.75 });
-    conf.zIndex = 228;
+    conf.roundRect(ix - 48, iy + 26, 96, 32, 6).fill({ color: COLORS.woodDark.hex });
+    conf.roundRect(ix - 46, iy + 28, 92, 24, 4).fill({ color: COLORS.woodTop.hex, alpha: 0.28 });
+    conf.roundRect(ix - 48, iy + 26, 96, 32, 6).stroke({ color: COLORS.wallOutline.hex, width: 2 });
+    // Center speakerphone + dual pixel laptops
+    conf.circle(ix, iy + 42, 6).fill({ color: COLORS.metalDark.hex });
+    conf.circle(ix, iy + 42, 2).fill({ color: COLORS.avatarRemote.hex });
+    conf.rect(ix - 34, iy + 32, 14, 9).fill({ color: COLORS.uiPanel.hex });
+    conf.rect(ix - 32, iy + 34, 10, 5).fill({ color: COLORS.monitorGlow.hex, alpha: 0.8 });
+    conf.rect(ix + 20, iy + 32, 14, 9).fill({ color: COLORS.uiPanel.hex });
+    conf.rect(ix + 22, iy + 34, 10, 5).fill({ color: COLORS.monitorGlow.hex, alpha: 0.8 });
+    conf.zIndex = iy + 58;
     ySortedLayer.addChild(conf);
 
-    // Wall keypad with animated LED status light right beside the doorway
-    const kx = vx + 74;
-    const ky = 548;
+    // Corner mini-plant (NW interior corner, clear of table, chairs, and doorway)
+    addPropSprite(layers, props.propPlant, zone.bounds.x + 22, iy + 28, 0.9, 20, 7);
+
+    // Exterior wall keypad sprite right beside each south gate with animated status LED
+    const door = zone.doorCollider;
+    const kx = door ? door.x + door.width + 10 : ix + 42;
+    const ky = door ? door.y + 4 : zone.bounds.y + zone.bounds.height + 4;
     const keypad = new Graphics()
       .rect(kx, ky, 14, 20)
       .fill({ color: COLORS.uiPanel.hex })
       .stroke({ color: COLORS.wallOutline.hex, width: 1 });
-    keypad.zIndex = 580;
+    // Tiny keypad button grid dots
+    for (let by = 0; by < 2; by += 1) {
+      for (let bx = 0; bx < 3; bx += 1) {
+        keypad.rect(kx + 2 + bx * 4, ky + 12 + by * 3, 2, 2).fill({ color: COLORS.metalLight.hex, alpha: 0.7 });
+      }
+    }
+    keypad.zIndex = ky + 28;
     ySortedLayer.addChild(keypad);
 
-    const led = new Graphics().rect(kx + 4, ky + 4, 6, 6).fill({ color: COLORS.ledGreen.hex });
+    const ledPos = { x: kx + 4, y: ky + 4 };
+    layers.vaultLedPositions.set(zone.zoneId, ledPos);
+    const led = new Graphics().rect(ledPos.x, ledPos.y, 6, 6).fill({ color: COLORS.ledGreen.hex });
     worldHudLayer.addChild(led);
-    layers.vaultLeds.set(zoneId, led);
+    layers.vaultLeds.set(zone.zoneId, led);
 
-    // Soft frosted privacy veil masking interior from uninvited outsiders when locked
-    const veil = new Graphics()
-      .rect(vx - 216, 40, 432, 504)
-      .fill({ color: COLORS.glassFrost.hex, alpha: 0.72 });
-    for (let vy = 56; vy < 536; vy += 24) {
-      veil.rect(vx - 216, vy, 432, 4).fill({ color: COLORS.uiPanel.hex, alpha: 0.16 });
-    }
-    veil.visible = false;
-    overheadLayer.addChild(veil);
-    layers.vaultVeils.set(zoneId, veil);
+    // Crisp lock glyph rendered above dark fog when locked (P1.3 WorldHudLayer)
+    const lockGlyph = new Graphics();
+    const cx = Math.round(ix);
+    const cy = Math.round(zone.bounds.y + zone.bounds.height / 2 - 14);
+    lockGlyph
+      .roundRect(cx - 8, cy - 1, 16, 12, 2)
+      .fill({ color: COLORS.uiPanel.hex })
+      .stroke({ color: COLORS.uiDangerSoft.hex, width: 2 })
+      .arc(cx, cy - 1, 5, Math.PI, 0)
+      .stroke({ color: COLORS.uiDangerSoft.hex, width: 2 })
+      .rect(cx - 1, cy + 3, 2, 4)
+      .fill({ color: COLORS.uiDangerSoft.hex });
+    lockGlyph.visible = false;
+    worldHudLayer.addChild(lockGlyph);
+    layers.vaultLockGlyphs.set(zone.zoneId, lockGlyph);
 
     const badge = new Text({
       text: '',
       style: {
         fill: COLORS.uiText.hex,
         fontFamily: 'ui-monospace, Consolas, "Courier New", monospace',
-        fontSize: 11,
+        fontSize: 10,
         fontWeight: '700',
         stroke: { color: COLORS.wallOutline.hex, width: 4 },
       },
     });
     badge.anchor.set(0.5, 0.5);
-    badge.position.set(vx, 300);
+    badge.position.set(cx, Math.round(zone.bounds.y + zone.bounds.height / 2 + 10));
     badge.visible = false;
     worldHudLayer.addChild(badge);
-    layers.vaultBadges.set(zoneId, badge);
+    layers.vaultBadges.set(zone.zoneId, badge);
   }
 
   // Video Conference Rooms: wall displays & studio camera tripods
@@ -836,14 +904,22 @@ export function updateOfficeAmbientAnimations(
       : 0.08;
   });
 
+  // Subtle pulse on keypad LEDs when reduced motion is disabled
+  let ledIdx = 0;
+  for (const led of layers.vaultLeds.values()) {
+    led.alpha = reducedMotion ? 1 : 0.78 + Math.sin(elapsedSec * 3.2 + ledIdx * 0.9) * 0.22;
+    ledIdx += 1;
+  }
+
   layers.stageScreens.forEach((screen) => {
     screen.alpha = isVideoActive ? 1 : 0.72;
   });
 }
 
 /**
- * Synchronizes frosted privacy veils, keypad LED color (red/green/amber), and
- * outsider `"LOCKED • N"` plaques on private vaults.
+ * Synchronizes exterior keypad LED color (`green` = open/empty, `amber` = occupied
+ * & unlocked or knock pending, `red` = occupied & passcode locked), crisp lock
+ * glyph, and `"LOCKED • N INSIDE"` plaque on `WorldHudLayer` (P1.1 / P1.3).
  */
 export function updateVaultVisuals(
   layers: OfficeSceneLayers,
@@ -851,24 +927,28 @@ export function updateVaultVisuals(
 ): void {
   for (const [zoneId, state] of states) {
     const led = layers.vaultLeds.get(zoneId);
-    const veil = layers.vaultVeils.get(zoneId);
+    const ledPos = layers.vaultLedPositions.get(zoneId);
     const badge = layers.vaultBadges.get(zoneId);
+    const lockGlyph = layers.vaultLockGlyphs.get(zoneId);
 
     const ledColor = state.hasPendingKnocks
       ? COLORS.ledAmber.hex
-      : state.isLocked
+      : state.isLocked && (state.accessMode === 'code_locked' || state.occupantCount >= 1)
         ? COLORS.ledRed.hex
-        : COLORS.ledGreen.hex;
+        : state.occupantCount >= 1 && !state.isLocked
+          ? COLORS.ledAmber.hex
+          : COLORS.ledGreen.hex;
 
-    if (led) {
+    if (led && ledPos) {
       led.clear();
-      led.rect(zoneId === 'private-vault-a' ? 334 : 814, 552, 6, 6).fill({ color: ledColor });
+      led.rect(ledPos.x, ledPos.y, 6, 6).fill({ color: ledColor });
     }
-    if (veil) {
-      veil.visible = state.isLocked && !state.isAuthorized;
+    const showLockedHud = state.isLocked && !state.isAuthorized;
+    if (lockGlyph) {
+      lockGlyph.visible = showLockedHud;
     }
     if (badge) {
-      badge.visible = state.isLocked && !state.isAuthorized;
+      badge.visible = showLockedHud;
       badge.text = `LOCKED • ${state.occupantCount} INSIDE`;
     }
   }

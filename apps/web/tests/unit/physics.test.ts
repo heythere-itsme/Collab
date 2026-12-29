@@ -51,17 +51,20 @@ describe('TiledMapParser (F1.1 80x56 campus)', () => {
     expect(map.widthPx).toBe(2560);
     expect(map.heightPx).toBe(1792);
     expect(map.tileWidthPx).toBe(32);
-    expect(map.privateZones).toHaveLength(8);
-    expect(map.doors).toHaveLength(2);
-    expect(map.interactables.length).toBeGreaterThanOrEqual(12);
+    expect(map.privateZones).toHaveLength(10);
+    expect(map.doors).toHaveLength(4);
+    expect(map.gateTriggers).toHaveLength(4);
+    expect(map.interactables.length).toBeGreaterThanOrEqual(24);
 
     const expectedZones = [
       'atrium-lobby',
       'cubicle-west',
       'cafeteria-ne',
       'lounge-sw',
-      'private-vault-a',
-      'private-vault-b',
+      'private-pod-1',
+      'private-pod-2',
+      'private-pod-3',
+      'private-pod-4',
       'video-stage-se',
       'video-pod-se',
     ];
@@ -69,11 +72,13 @@ describe('TiledMapParser (F1.1 80x56 campus)', () => {
       expect(map.privateZones.some((z) => z.zoneId === zoneId)).toBe(true);
     }
 
-    const vaultA = map.privateZones.find((z) => z.zoneId === 'private-vault-a')!;
-    expect(vaultA.kind).toBe('private_invite');
-    expect(vaultA.doorCollider?.name).toBe('door_private_vault_a');
-    expect(vaultA.polygon[0]).toEqual({ x: 40, y: 40 });
-    expect(vaultA.polygon[2]).toEqual({ x: 472, y: 536 });
+    const pod1 = map.privateZones.find((z) => z.zoneId === 'private-pod-1')!;
+    expect(pod1.kind).toBe('private_invite');
+    expect(pod1.capacity).toBe(4);
+    expect(pod1.doorCollider?.name).toBe('door_private_pod_1');
+    expect(pod1.gateTrigger?.name).toBe('trigger_private_pod_1');
+    expect(pod1.polygon[0]).toEqual({ x: 64, y: 64 });
+    expect(pod1.polygon[2]).toEqual({ x: 320, y: 224 });
 
     const stage = map.privateZones.find((z) => z.zoneId === 'video-stage-se')!;
     expect(stage.kind).toBe('video_call');
@@ -105,26 +110,26 @@ describe('CollisionSystem (wall sliding, spawn safety, locked doors)', () => {
     expect(slideH.x).toBe(1320);
     expect(slideH.y).toBe(desk.y - radius);
 
-    const vaultADoor = map.doors.find((d) => d.name === 'door_private_vault_a')!;
-    // Unlocked: can walk straight into doorway (y: 544..576)
-    const unlockedMove = collision.resolveMove(256, 600, 0, -80, radius);
-    expect(unlockedMove.y).toBe(520);
+    const pod1Door = map.doors.find((d) => d.name === 'door_private_pod_1')!;
+    // Unlocked: can walk straight into doorway (x: 160..224, y: 224..256)
+    const unlockedMove = collision.resolveMove(192, 280, 0, -80, radius);
+    expect(unlockedMove.y).toBe(200);
 
     // Locked: blocked flush below doorCollider
-    collision.setLockedDoors([vaultADoor]);
-    const lockedMove = collision.resolveMove(256, 600, 0, -80, radius);
-    expect(lockedMove.y).toBe(vaultADoor.y + vaultADoor.height + radius);
+    collision.setLockedDoors([pod1Door]);
+    const lockedMove = collision.resolveMove(192, 280, 0, -80, radius);
+    expect(lockedMove.y).toBe(pod1Door.y + pod1Door.height + radius);
   });
 });
 
 describe('ZoneManager (ray-casting, hysteresis, debounce, open-vs-private isolation)', () => {
   const map = loadOfficeFloorplan();
-  const vaultA = map.privateZones.find((z) => z.zoneId === 'private-vault-a')!;
+  const pod1 = map.privateZones.find((z) => z.zoneId === 'private-pod-1')!;
   const stage = map.privateZones.find((z) => z.zoneId === 'video-stage-se')!;
 
   it('handles ray-casting on rectangular and chamfered polygons', () => {
-    expect(isPointInPolygon({ x: 256, y: 250 }, vaultA.polygon)).toBe(true);
-    expect(isPointInPolygon({ x: 1280, y: 896 }, vaultA.polygon)).toBe(false);
+    expect(isPointInPolygon({ x: 192, y: 144 }, pod1.polygon)).toBe(true);
+    expect(isPointInPolygon({ x: 1280, y: 896 }, pod1.polygon)).toBe(false);
 
     // NW chamfer corner of video-stage-se: origin (1760, 800), chamfer (1824,800)-(1760,864)
     expect(isPointInPolygon({ x: 1765, y: 805 }, stage.polygon)).toBe(false);
@@ -139,23 +144,24 @@ describe('ZoneManager (ray-casting, hysteresis, debounce, open-vs-private isolat
       now: () => clockMs,
     });
 
-    expect(zm.updateEntityPosition('alice', { x: 256, y: 250 })).toBe('private-vault-a');
-    // 4px past right edge (476 vs 472) stays sticky inside hysteresis band
+    expect(zm.updateEntityPosition('alice', { x: 192, y: 144 })).toBe('private-pod-1');
+    // 4px past right edge (324 vs 320) stays sticky inside hysteresis band
     clockMs += 500;
-    expect(zm.updateEntityPosition('alice', { x: 476, y: 250 })).toBe('private-vault-a');
+    expect(zm.updateEntityPosition('alice', { x: 324, y: 144 })).toBe('private-pod-1');
     // Clearly outside waits for full 180ms debounce
-    expect(zm.updateEntityPosition('alice', { x: 520, y: 600 })).toBe('private-vault-a');
+    expect(zm.updateEntityPosition('alice', { x: 400, y: 300 })).toBe('private-pod-1');
     clockMs += 100;
-    expect(zm.updateEntityPosition('alice', { x: 520, y: 600 })).toBe('private-vault-a');
+    expect(zm.updateEntityPosition('alice', { x: 400, y: 300 })).toBe('private-pod-1');
     clockMs += 100;
-    expect(zm.updateEntityPosition('alice', { x: 520, y: 600 })).toBeNull();
+    expect(zm.updateEntityPosition('alice', { x: 400, y: 300 })).toBeNull();
   });
 
   it('isolates private_invite rooms strictly while letting open zones blend', () => {
     const zm = new ZoneManager(map.privateZones);
-    expect(zm.getIsolationGain('private-vault-a', 'private-vault-a')).toBe(1);
-    expect(zm.getIsolationGain('private-vault-a', 'private-vault-b')).toBe(0);
-    expect(zm.getIsolationGain('private-vault-a', 'atrium-lobby')).toBe(0);
+    expect(zm.getIsolationGain('private-pod-1', 'private-pod-1')).toBe(1);
+    expect(zm.getIsolationGain('private-vault-a', 'private-pod-1')).toBe(1);
+    expect(zm.getIsolationGain('private-pod-1', 'private-pod-2')).toBe(0);
+    expect(zm.getIsolationGain('private-pod-1', 'atrium-lobby')).toBe(0);
     expect(zm.getIsolationGain('atrium-lobby', 'cubicle-west')).toBe(1);
     expect(zm.getIsolationGain('atrium-lobby', null)).toBe(1);
   });

@@ -70,10 +70,15 @@ export function MiniMap({ onTeleport }: MiniMapProps): ReactElement | null {
           const acl = privateRooms[zone.zoneId];
           const isLocked = zone.kind === 'private_invite' && Boolean(acl?.isLocked);
           const isAuthorized =
-            !isLocked ||
-            acl?.ownerId === identity ||
-            Boolean(acl?.invitedUserIds.includes(identity));
+            acl?.canEnter ??
+            (!isLocked ||
+              acl?.ownerId === identity ||
+              Boolean(acl?.invitedUserIds.includes(identity)));
           const occ = countOccupants(zone.zoneId, zone.polygon);
+          const isCompactPod = zone.zoneId.startsWith('private-pod-');
+          const shortPodLabel = isCompactPod
+            ? `P${zone.zoneId.slice('private-pod-'.length)}`
+            : null;
           const fillColor =
             zone.kind === 'private_invite'
               ? COLORS.avatarRemote.cssRef
@@ -98,48 +103,91 @@ export function MiniMap({ onTeleport }: MiniMapProps): ReactElement | null {
               <polygon
                 points={pts}
                 fill={fillColor}
-                fillOpacity={isLocked && !isAuthorized ? 0.28 : 0.16}
+                fillOpacity={isLocked && !isAuthorized ? 0.34 : 0.16}
                 stroke={isLocked ? COLORS.uiDangerSoft.hex : fillColor}
                 strokeWidth={10}
               />
               <text
                 x={cx}
-                y={cy - 18}
+                y={isCompactPod ? cy - 10 : cy - 18}
                 textAnchor="middle"
                 fill={COLORS.uiText.hex}
-                fontSize={62}
+                fontSize={isCompactPod ? 58 : 62}
                 fontFamily="ui-monospace, Consolas, monospace"
                 fontWeight="700"
               >
-                {zone.zoneId === 'atrium-lobby'
-                  ? 'Atrium'
-                  : zone.zoneId === 'cubicle-west'
-                    ? 'Cubicles'
-                    : zone.zoneId === 'cafeteria-ne'
-                      ? 'Cafe'
-                      : zone.zoneId === 'lounge-sw'
-                        ? 'Lounge'
-                        : zone.zoneId === 'private-vault-a'
-                          ? 'Vault A'
-                          : zone.zoneId === 'private-vault-b'
-                            ? 'Vault B'
-                            : zone.zoneId === 'video-stage-se'
-                              ? 'Stage'
-                              : zone.zoneId === 'video-pod-se'
-                                ? 'Video Pod'
-                                : zone.label.split(' ')[0]}
+                {shortPodLabel ??
+                  (zone.zoneId === 'atrium-lobby'
+                    ? 'Atrium'
+                    : zone.zoneId === 'cubicle-west'
+                      ? 'Cubicles'
+                      : zone.zoneId === 'cafeteria-ne'
+                        ? 'Cafe'
+                        : zone.zoneId === 'lounge-sw'
+                          ? 'Lounge'
+                          : zone.zoneId === 'video-stage-se'
+                            ? 'Stage'
+                            : zone.zoneId === 'video-pod-se'
+                              ? 'Video Pod'
+                              : zone.label.split(' ')[0])}
               </text>
-              <text
-                x={cx}
-                y={cy + 42}
-                textAnchor="middle"
-                fill={isLocked ? COLORS.uiDangerSoft.hex : COLORS.uiTextMuted.hex}
-                fontSize={44}
-                fontFamily="ui-monospace, Consolas, monospace"
-                fontWeight="700"
-              >
-                {isLocked ? `Locked • ${occ}` : `${occ}/${zone.capacity}`}
-              </text>
+              {isCompactPod && isLocked && (
+                <g transform={`translate(${cx - 98}, ${cy - 44})`} aria-hidden="true">
+                  <rect
+                    x={0}
+                    y={16}
+                    width={36}
+                    height={28}
+                    rx={6}
+                    fill={COLORS.uiPanel.hex}
+                    stroke={COLORS.uiDangerSoft.hex}
+                    strokeWidth={6}
+                  />
+                  <path
+                    d="M8,16 V9 a10,10 0 0 1 20,0 V16"
+                    fill="none"
+                    stroke={COLORS.uiDangerSoft.hex}
+                    strokeWidth={6}
+                  />
+                </g>
+              )}
+              {isCompactPod ? (
+                <g transform={`translate(${cx - 44}, ${cy + 14})`}>
+                  <rect
+                    x={0}
+                    y={0}
+                    width={88}
+                    height={44}
+                    rx={12}
+                    fill={COLORS.uiPanel.hex}
+                    stroke={isLocked ? COLORS.uiDangerSoft.hex : COLORS.uiBorderLight.hex}
+                    strokeWidth={5}
+                  />
+                  <text
+                    x={44}
+                    y={32}
+                    textAnchor="middle"
+                    fill={isLocked ? COLORS.uiDangerSoft.hex : COLORS.uiTextMuted.hex}
+                    fontSize={34}
+                    fontFamily="ui-monospace, Consolas, monospace"
+                    fontWeight="700"
+                  >
+                    {occ}/{zone.capacity}
+                  </text>
+                </g>
+              ) : (
+                <text
+                  x={cx}
+                  y={cy + 42}
+                  textAnchor="middle"
+                  fill={isLocked ? COLORS.uiDangerSoft.hex : COLORS.uiTextMuted.hex}
+                  fontSize={44}
+                  fontFamily="ui-monospace, Consolas, monospace"
+                  fontWeight="700"
+                >
+                  {isLocked ? `Locked • ${occ}` : `${occ}/${zone.capacity}`}
+                </text>
+              )}
             </g>
           );
         })}

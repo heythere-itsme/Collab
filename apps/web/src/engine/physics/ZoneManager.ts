@@ -7,9 +7,10 @@
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
  * @see F1.1 — Expanded multi-room map topology & zone metadata
  * @see F1.2 — Invite-only private rooms with strict acoustic isolation
+ * @see P1.1 — Legacy vault ID migration to compact private pods
  */
 
-import type { ZoneKind } from '@collab/shared';
+import { normalizeZoneId, type ZoneKind } from '@collab/shared';
 import type { PrivateZone, WorldPoint2D, WorldRect } from './TiledMapParser';
 
 /** Spatial margin outside a polygon edge before an occupant is treated as leaving (unit: pixels). */
@@ -147,13 +148,14 @@ export class ZoneManager {
   }
 
   /**
-   * Looks up a zone definition by `zoneId`.
+   * Looks up a zone definition by `zoneId` (normalizing legacy vault IDs).
    */
   getZone(zoneId: string | null): PrivateZone | null {
     if (!zoneId) {
       return null;
     }
-    return this.zoneByName.get(zoneId) ?? null;
+    const normalized = normalizeZoneId(zoneId);
+    return this.zoneByName.get(zoneId) ?? this.zoneByName.get(normalized) ?? null;
   }
 
   /**
@@ -163,7 +165,7 @@ export class ZoneManager {
     if (!zoneId) {
       return null;
     }
-    const zone = this.zoneByName.get(zoneId);
+    const zone = this.getZone(zoneId);
     if (!zone) {
       return null;
     }
@@ -179,14 +181,14 @@ export class ZoneManager {
     if (!zoneName) {
       return null;
     }
-    return this.zoneByName.get(zoneName)?.label ?? zoneName;
+    return this.getZone(zoneName)?.label ?? zoneName;
   }
 
   /**
    * Returns the center coordinate of a named zone for waypoint teleporting.
    */
   getZoneCenter(zoneId: string): WorldPoint2D | null {
-    const zone = this.zoneByName.get(zoneId);
+    const zone = this.getZone(zoneId);
     if (!zone) {
       return null;
     }
@@ -285,7 +287,9 @@ export class ZoneManager {
     const peerPrivate = peerKind === 'private_invite';
 
     if (listenerPrivate || peerPrivate) {
-      return listenerZone === peerZone ? 1 : 0;
+      const normA = listenerZone ? normalizeZoneId(listenerZone) : null;
+      const normB = peerZone ? normalizeZoneId(peerZone) : null;
+      return normA === normB ? 1 : 0;
     }
 
     return 1;

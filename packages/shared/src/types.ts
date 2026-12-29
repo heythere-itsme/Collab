@@ -1,11 +1,13 @@
 /**
  * @fileoverview Shared Zod schemas and inferred TypeScript types for coordinates,
- * room events, multi-room zone metadata (F1.1), private-room ACLs (F1.2),
+ * room events, multi-room zone metadata (F1.1, P1.1), passcode-gated private
+ * pods & ACLs (F1.2, P1.2), anti-peek redacted pod summaries (P1.3),
  * global/tagged chat channels (F1.3), signed deep-link invites (F1.4), and
  * video-call room states (F1.5).
  * @module @collab/shared/types
  * @see Step 1.1 — Monorepo scaffold, typed configs, and shared schemas
  * @see F1.1–F1.5 — Milestone v1.2 features expansion
+ * @see P1.1–P1.3 — Milestone v1.5 compact passcode-gated private pods & fog
  */
 
 import { z } from 'zod';
@@ -84,6 +86,38 @@ export const DoorColliderSchema = z.object({
 export type DoorCollider = z.infer<typeof DoorColliderSchema>;
 
 /**
+ * Canonical mapping migrating legacy oversized vault IDs (v1.2–v1.4) to the
+ * compact 2x2 private pod IDs introduced in Milestone v1.5 (P1.1).
+ */
+export const LEGACY_ZONE_ID_MAP: Readonly<Record<string, string>> = {
+  'private-vault-a': 'private-pod-1',
+  'private-vault-b': 'private-pod-2',
+} as const;
+
+/**
+ * Normalizes a zone ID, mapping deprecated vault IDs to their compact pod IDs.
+ */
+export function normalizeZoneId(zoneId: string): string {
+  return LEGACY_ZONE_ID_MAP[zoneId] ?? zoneId;
+}
+
+/**
+ * Schema for a rectangular proximity trigger sensor placed outside a pod gate (P1.1/P1.2).
+ */
+export const GateTriggerSchema = z.object({
+  id: z.number().int().nonnegative(),
+  name: z.string().min(1),
+  zoneId: z.string().min(1),
+  x: z.number().finite(),
+  y: z.number().finite(),
+  width: z.number().positive(),
+  height: z.number().positive(),
+});
+
+/** Inferred gate proximity trigger sensor rectangle type. */
+export type GateTrigger = z.infer<typeof GateTriggerSchema>;
+
+/**
  * Schema describing typed metadata for a named floorplan zone.
  */
 export const ZoneMetadataSchema = z.object({
@@ -93,6 +127,7 @@ export const ZoneMetadataSchema = z.object({
   capacity: z.number().int().positive(),
   polygon: z.array(CoordinatesSchema).min(3),
   doorCollider: DoorColliderSchema.optional(),
+  gateTrigger: GateTriggerSchema.optional(),
   themeKey: z.string().min(1),
 });
 
@@ -120,8 +155,30 @@ export const InteractableSeatSchema = z.object({
 export type InteractableSeat = z.infer<typeof InteractableSeatSchema>;
 
 /* -------------------------------------------------------------------------- */
-/*                     F1.2 — Invite-Only Private Rooms                       */
+/*              F1.2 / P1.2 / P1.3 — Passcode-Gated Private Pods              */
 /* -------------------------------------------------------------------------- */
+
+/**
+ * Access mode for a compact private pod (P1.2).
+ */
+export const PodAccessModeSchema = z.enum(['open', 'code_locked', 'invite_only']);
+
+/** Inferred private pod access mode union type. */
+export type PodAccessMode = z.infer<typeof PodAccessModeSchema>;
+
+/**
+ * Regex validating 4–8 character alphanumeric passcodes (which also covers
+ * 4–6 digit PINs). Applied after `.trim()`.
+ */
+export const POD_PASSCODE_REGEX = /^[A-Za-z0-9]{4,8}$/;
+
+/**
+ * Zod schema validating a normalized pod passcode or PIN (P1.2).
+ */
+export const PodPasscodeSchema = z
+  .string()
+  .trim()
+  .regex(POD_PASSCODE_REGEX, 'Passcode must be 4–8 letters or digits (or a 4–6 digit PIN).');
 
 /**
  * Schema for a knock request submitted outside a locked private room.
@@ -148,22 +205,99 @@ export const InvitePayloadSchema = z.object({
 export type InvitePayload = z.infer<typeof InvitePayloadSchema>;
 
 /**
- * Schema representing authoritative ACL state for an invite-only private room.
- * WHY: Sensitive lists (`invitedUserIds`, `pendingKnocks`) are filtered per
- * recipient on the server so unauthorized outsiders only see lock/count metadata.
+ * Schema for setting or rotating a private pod passcode (P1.2).
+ */
+export const SetPodPasscodePayloadSchema = z.object({
+  zoneId: z.string().trim().min(1).max(64),
+  passcode: PodPasscodeSchema,
+  keepOccupants: z.boolean().default(true),
+});
+
+/** Inferred set-passcode request payload type. */
+export type SetPodPasscodePayload = z.infer<typeof SetPodPasscodePayloadSchema>;
+
+/**
+ * Schema for verifying a passcode at a locked pod gate (P1.2).
+ */
+export const VerifyPodPasscodePayloadSchema = z.object({
+  zoneId: z.string().trim().min(1).max(64),
+  passcode: PodPasscodeSchema,
+});
+
+/** Inferred verify-passcode request payload type. */
+export type VerifyPodPasscodePayload = z.infer<typeof VerifyPodPasscodePayloadSchema>;
+
+/**
+ * Schema for owner-controlled pod privacy & access settings (P1.2 / P1.3).
+ */
+export const UpdatePodSettingsPayloadSchema = z.object({
+  zoneId: z.string().trim().min(1).max(64),
+  showNamesToOutsiders: z.boolean().optional(),
+  allowBypassForOwnerOrInvite: z.boolean().optional(),
+  allowKnocks: z.boolean().optional(),
+});
+
+/** Inferred update-pod-settings payload type. */
+export type UpdatePodSettingsPayload = z.infer<typeof UpdatePodSettingsPayloadSchema>;
+
+/**
+ * Minimal redacted pod summary sent to outsiders when `showNamesToOutsiders`
+ * is `false` (P1.3 anti-peek invariant).
+ */
+export const RedactedPodSummarySchema = z.object({
+  zoneId: z.string().min(1),
+  occupantCount: z.number().int().nonnegative(),
+  isLocked: z.boolean(),
+  accessMode: PodAccessModeSchema,
+  hasPasscode: z.boolean(),
+});
+
+/** Inferred redacted pod summary type. */
+export type RedactedPodSummary = z.infer<typeof RedactedPodSummarySchema>;
+
+/**
+ * Schema representing authoritative ACL & passcode-lock state for a private pod.
+ * WHY (P1.2 / P1.3): Server-only `passcodeHash` and `passcodeSalt` are NEVER
+ * included here or serialized to any client. Sensitive lists (`occupants`,
+ * `invitedUserIds`, `pendingKnocks`) are redacted per recipient on the server
+ * so unauthorized outsiders only receive lock/count metadata.
  */
 export const PrivateRoomStateSchema = z.object({
   zoneId: z.string().min(1),
   ownerId: z.string().min(1).nullable(),
   isLocked: z.boolean(),
+  accessMode: PodAccessModeSchema.default('open'),
+  hasPasscode: z.boolean().default(false),
+  lockGeneration: z.number().int().nonnegative().default(0),
+  showNamesToOutsiders: z.boolean().default(false),
+  allowBypassForOwnerOrInvite: z.boolean().default(false),
+  allowKnocks: z.boolean().default(true),
   occupantCount: z.number().int().nonnegative(),
   occupants: z.array(z.string().min(1)),
+  occupantNames: z.array(z.string().min(1).max(64)).optional(),
   invitedUserIds: z.array(z.string().min(1)),
   pendingKnocks: z.array(KnockRequestSchema),
+  hasPendingKnocks: z.boolean().optional(),
+  hasActiveGrant: z.boolean().optional(),
+  canEnter: z.boolean().optional(),
 });
 
 /** Inferred authoritative private-room ACL snapshot type. */
 export type PrivateRoomState = z.infer<typeof PrivateRoomStateSchema>;
+
+/** Machine-readable error code for private pod actions & passcode verification. */
+export const PrivateRoomErrorCodeSchema = z.enum([
+  'INVALID_CODE',
+  'RATE_LIMITED',
+  'UNAUTHORIZED',
+  'NOT_INSIDE',
+  'UNKNOWN_ZONE',
+  'CONFLICT',
+  'INVALID_PAYLOAD',
+]);
+
+/** Inferred private-room error code union type. */
+export type PrivateRoomErrorCode = z.infer<typeof PrivateRoomErrorCodeSchema>;
 
 /**
  * Schema for standard acknowledgements returned by private-room socket actions.
@@ -171,6 +305,11 @@ export type PrivateRoomState = z.infer<typeof PrivateRoomStateSchema>;
 export const PrivateRoomActionAckSchema = z.object({
   ok: z.boolean(),
   error: z.string().optional(),
+  code: PrivateRoomErrorCodeSchema.optional(),
+  remainingAttempts: z.number().int().nonnegative().optional(),
+  retryAfterSec: z.number().int().nonnegative().optional(),
+  lockGeneration: z.number().int().nonnegative().optional(),
+  generatedPasscode: z.string().optional(),
   state: PrivateRoomStateSchema.optional(),
 });
 

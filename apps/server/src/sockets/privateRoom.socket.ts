@@ -1,21 +1,30 @@
 /**
- * @fileoverview Server-authoritative ACL manager and Socket.IO handlers for
- * invite-only private rooms (`private-vault-a`, `private-vault-b`). Enforces
+ * @fileoverview Server-authoritative ACL & passcode-gate manager and Socket.IO
+ * handlers for compact private pods (`private-pod-1`..`private-pod-4`, plus
+ * legacy alias support for `private-vault-a`/`b`). Enforces `scrypt` passcode
+ * locking via `PrivateRoomStore`, monotonic `lockGeneration` door grants,
  * physical anti-spoof coordinate clamping outside locked `doorCollider`s,
- * knock cooldowns, ownership transfer/grace windows, privacy-filtered ACL
- * broadcasts, and LiveKit SFU track-subscription isolation.
+ * knock cooldowns, 20s empty-pod auto-reset, anti-peek visibility filtering,
+ * and LiveKit SFU track-subscription isolation.
  * @module @collab/server/sockets/privateRoom
  * @see F1.2 — Invite-only private rooms with strict access & acoustic isolation
+ * @see P1.1 — Compact 2x2 private pod cluster & gateTrigger metadata
+ * @see P1.2 — Passcode-gated pods, door grants & brute-force protection
+ * @see P1.3 — Server anti-peek redaction for locked pods
  */
 
 import {
   DynamicPrivateRoomModeSchema,
   InvitePayloadSchema,
+  normalizeZoneId,
+  SetPodPasscodePayloadSchema,
+  UpdatePodSettingsPayloadSchema,
+  VerifyPodPasscodePayloadSchema,
   type DoorCollider,
   type DynamicPrivateRoom,
+  type GateTrigger,
   type KnockRequest,
   type PrivateRoomActionAck,
-  type PrivateRoomState,
   type RoomMember,
 } from '@collab/shared';
 import { randomUUID } from 'node:crypto';
@@ -25,13 +34,19 @@ import { fileURLToPath } from 'node:url';
 import type { Server as SocketIOServer, Socket } from 'socket.io';
 import { z } from 'zod';
 import { LiveKitIsolationService } from '../services/livekitIsolation.js';
+import {
+  EMPTY_POD_RESET_GRACE_MS,
+  OWNER_RECONNECT_GRACE_MS,
+  PrivateRoomStore,
+  type PodRecord,
+} from '../state/privateRoomStore.js';
 import type { ActiveSocketMembership } from './chat.socket.js';
 
 /** Cooldown between knock requests from the same user to one room (unit: milliseconds). */
 export const KNOCK_COOLDOWN_MS = 5_000;
 
-/** Grace window before reassigning ownership when a room owner drops abruptly (unit: milliseconds). */
-export const OWNER_RECONNECT_GRACE_MS = 10_000;
+/** Re-export owner grace constant for compatibility with existing callers/tests. */
+export { OWNER_RECONNECT_GRACE_MS, EMPTY_POD_RESET_GRACE_MS };
 
 /** Distance outside a locked door where rejected/kicked peers are clamped (unit: pixels). */
 const EJECTION_CLEARANCE_PX = 36;
@@ -43,22 +58,16 @@ export interface ServerZoneDefinition {
   readonly capacity: number;
   readonly polygon: readonly { readonly x: number; readonly y: number }[];
   readonly doorCollider?: DoorCollider;
-}
-
-interface InternalPrivateRoomAcl {
-  readonly roomId: string;
-  readonly zoneId: string;
-  ownerId: string | null;
-  isLocked: boolean;
-  readonly invitedOrder: string[];
-  readonly invitedUserIds: Set<string>;
-  readonly pendingKnocks: Map<string, KnockRequest>;
-  readonly occupants: Set<string>;
-  ownerGraceTimer: ReturnType<typeof setTimeout> | null;
+  readonly gateTrigger?: GateTrigger;
 }
 
 const ZoneIdPayloadSchema = z.object({
   zoneId: z.string().trim().min(1).max(64),
+});
+
+const RemovePasscodePayloadSchema = z.object({
+  zoneId: z.string().trim().min(1).max(64),
+  ejectOthers: z.boolean().optional(),
 });
 
 const KnockRespondSchema = z.object({
@@ -81,11 +90,16 @@ export interface PrivateRoomRelayOptions {
   readonly zones?: readonly ServerZoneDefinition[];
   readonly knockCooldownMs?: number;
   readonly ownerGraceMs?: number;
+  readonly emptyResetGraceMs?: number;
   readonly emptyDynamicGraceMs?: number;
   readonly now?: () => number;
   readonly canCreateDynamicRoom?: (roomId: string, userId: string) => boolean;
   readonly isMutuallyBlocked?: (roomId: string, userA: string, userB: string) => boolean;
   readonly onAudit?: (roomId: string, actorId: string, actorName: string, action: string, targetId?: string, details?: string) => void;
+  /** Invoked when a viewer gains access to a locked pod so their snapshot resyncs immediately. */
+  readonly onAccessGranted?: (roomId: string, userId: string) => void;
+  /** Invoked when a pod locks/rotates so unauthorized outsiders purge cached interior peers. */
+  readonly onVisibilityChanged?: (roomId: string, zoneId: string, occupantIds: readonly string[]) => void;
   readonly livekit?: {
     readonly url?: string;
     readonly apiKey?: string;
@@ -167,6 +181,38 @@ export function loadServerFloorplanZones(customPath?: string): readonly ServerZo
     });
   }
 
+  const triggerLayer = raw.layers?.find(
+    (l) => (l.name === 'gate_triggers' || l.name === 'gateTrigger') && l.type === 'objectgroup',
+  );
+  const triggerByName = new Map<string, GateTrigger>();
+  const triggerByZoneId = new Map<string, GateTrigger>();
+  for (const t of triggerLayer?.objects ?? []) {
+    if (
+      t.visible === false ||
+      typeof t.id !== 'number' ||
+      typeof t.name !== 'string' ||
+      typeof t.x !== 'number' ||
+      typeof t.y !== 'number' ||
+      typeof t.width !== 'number' ||
+      typeof t.height !== 'number'
+    ) {
+      continue;
+    }
+    const rawZ = t.properties?.find((p) => p.name === 'zoneId')?.value;
+    const zId = normalizeZoneId(typeof rawZ === 'string' ? rawZ : t.name);
+    const trigger: GateTrigger = {
+      id: t.id,
+      name: t.name,
+      zoneId: zId,
+      x: t.x,
+      y: t.y,
+      width: t.width,
+      height: t.height,
+    };
+    triggerByName.set(trigger.name, trigger);
+    triggerByZoneId.set(trigger.zoneId, trigger);
+  }
+
   const zoneLayer = raw.layers?.find(
     (l) => (l.name === 'private_zones' || l.name === 'zones') && l.type === 'objectgroup',
   );
@@ -176,19 +222,24 @@ export function loadServerFloorplanZones(customPath?: string): readonly ServerZo
       continue;
     }
     const getProp = (key: string) => obj.properties?.find((p) => p.name === key)?.value;
-    const zoneId =
+    const rawZoneId =
       (typeof getProp('zoneId') === 'string' ? (getProp('zoneId') as string) : obj.name) ?? '';
-    if (!zoneId) continue;
+    if (!rawZoneId) continue;
+    const zoneId = normalizeZoneId(rawZoneId);
     const label =
       typeof getProp('label') === 'string' ? (getProp('label') as string) : zoneId;
     const rawKind = typeof getProp('kind') === 'string' ? (getProp('kind') as string) : obj.type;
     const kind: ServerZoneDefinition['kind'] =
       rawKind === 'open' || rawKind === 'video_call' ? rawKind : 'private_invite';
     const capacity =
-      typeof getProp('capacity') === 'number' ? (getProp('capacity') as number) : 16;
+      typeof getProp('capacity') === 'number' ? (getProp('capacity') as number) : 4;
     const doorName =
       typeof getProp('doorCollider') === 'string' ? (getProp('doorCollider') as string) : undefined;
     const doorCollider = doorName ? doorByName.get(doorName) : undefined;
+    const triggerName =
+      typeof getProp('gateTrigger') === 'string' ? (getProp('gateTrigger') as string) : undefined;
+    const gateTrigger =
+      (triggerName ? triggerByName.get(triggerName) : undefined) ?? triggerByZoneId.get(zoneId);
 
     const polygon: Array<{ x: number; y: number }> = [];
     if (Array.isArray(obj.polygon) && obj.polygon.length >= 3) {
@@ -214,6 +265,7 @@ export function loadServerFloorplanZones(customPath?: string): readonly ServerZo
         capacity,
         polygon,
         ...(doorCollider ? { doorCollider } : {}),
+        ...(gateTrigger ? { gateTrigger } : {}),
       });
     }
   }
@@ -229,14 +281,22 @@ export interface PrivateRoomRelay {
     roomId: string,
     userId: string,
     pos: { x: number; y: number },
-  ) => { readonly allowed: boolean; readonly position: { readonly x: number; readonly y: number }; readonly rejectedZoneId?: string };
+  ) => {
+    readonly allowed: boolean;
+    readonly position: { readonly x: number; readonly y: number };
+    readonly rejectedZoneId?: string;
+    readonly previousZoneId?: string | null;
+    readonly currentZoneId?: string | null;
+  };
   readonly isAuthorizedForZone: (roomId: string, zoneId: string, userId: string) => boolean;
+  readonly isZoneLocked: (roomId: string, zoneId: string) => boolean;
   readonly isDynamicRoomMember: (roomId: string, privateRoomId: string, userId: string) => boolean;
   readonly getPrivateZoneOfUser: (roomId: string, userId: string) => string | null;
   readonly getAuthorizedOccupants: (roomId: string, zoneId: string) => readonly string[];
   readonly grantInviteAccess: (roomId: string, zoneId: string, userId: string) => void;
   readonly syncIsolation: (roomId: string) => void;
   readonly isolation: LiveKitIsolationService;
+  readonly store: PrivateRoomStore;
   readonly dispose: () => void;
 }
 
@@ -265,7 +325,6 @@ export function createPrivateRoomRelay(
     options.livekit?.apiSecret,
   );
 
-  const acls = new Map<string, InternalPrivateRoomAcl>();
   const knockTimestamps = new Map<string, number>();
   const dynamicRooms = new Map<
     string,
@@ -287,56 +346,49 @@ export function createPrivateRoomRelay(
   >();
   const emptyDynamicGraceMs = options.emptyDynamicGraceMs ?? 15_000;
 
-  const aclKey = (roomId: string, zoneId: string): string => `${roomId}::${zoneId}`;
+  let broadcastAclRef: (acl: PodRecord) => void = () => undefined;
 
-  const getOrCreateAcl = (roomId: string, zoneId: string): InternalPrivateRoomAcl => {
-    const key = aclKey(roomId, zoneId);
-    let acl = acls.get(key);
-    if (!acl) {
-      acl = {
-        roomId,
-        zoneId,
-        ownerId: null,
-        isLocked: false,
-        invitedOrder: [],
-        invitedUserIds: new Set(),
-        pendingKnocks: new Map(),
-        occupants: new Set(),
-        ownerGraceTimer: null,
-      };
-      acls.set(key, acl);
-    }
-    return acl;
+  const store = new PrivateRoomStore({
+    now,
+    ownerGraceMs,
+    emptyResetGraceMs: options.emptyResetGraceMs ?? EMPTY_POD_RESET_GRACE_MS,
+    onAutoReset: (record) => {
+      broadcastAclRef(record);
+    },
+    onOwnerGraceExpired: (record) => {
+      const nextOwner = record.invitedOrder.find(
+        (candidate) => candidate !== record.ownerId && record.occupants.has(candidate),
+      );
+      if (nextOwner) {
+        record.ownerId = nextOwner;
+      } else if (record.occupants.size === 0) {
+        store.scheduleEmptyResetIfNeeded(record);
+      } else {
+        const firstOccupant = Array.from(record.occupants)[0] ?? null;
+        record.ownerId = firstOccupant;
+        if (firstOccupant) {
+          store.addInvited(record, firstOccupant);
+        }
+      }
+      broadcastAclRef(record);
+    },
+  });
+
+  const getOrCreateAcl = (roomId: string, zoneId: string): PodRecord =>
+    store.getOrCreateRecord(roomId, zoneId);
+
+  const addInvited = (acl: PodRecord, userId: string): void => {
+    store.addInvited(acl, userId);
   };
 
-  const addInvited = (acl: InternalPrivateRoomAcl, userId: string): void => {
-    if (!acl.invitedUserIds.has(userId)) {
-      acl.invitedUserIds.add(userId);
-      acl.invitedOrder.push(userId);
-    }
-  };
+  const isAuthorized = (acl: PodRecord, userId: string): boolean =>
+    store.canEnter(acl, userId);
 
-  const isAuthorized = (acl: InternalPrivateRoomAcl, userId: string): boolean =>
-    !acl.isLocked || acl.ownerId === userId || acl.invitedUserIds.has(userId);
+  const resolveDisplayName = (roomId: string, userId: string): string | undefined =>
+    rooms.get(roomId)?.get(userId)?.displayName;
 
-  const serializeForViewer = (
-    acl: InternalPrivateRoomAcl,
-    viewerId: string,
-  ): PrivateRoomState => {
-    const isOwner = acl.ownerId === viewerId;
-    const canSeeInside = isOwner || !acl.isLocked || acl.invitedUserIds.has(viewerId);
-    // WHY: Never leak occupant identities, invite lists, or knock requests to
-    // unauthorized outsiders inspecting locked room state over WebSockets.
-    return {
-      zoneId: acl.zoneId,
-      ownerId: isOwner || canSeeInside ? acl.ownerId : null,
-      isLocked: acl.isLocked,
-      occupantCount: acl.occupants.size,
-      occupants: canSeeInside ? Array.from(acl.occupants) : [],
-      invitedUserIds: canSeeInside ? Array.from(acl.invitedUserIds) : [],
-      pendingKnocks: isOwner ? Array.from(acl.pendingKnocks.values()) : [],
-    };
-  };
+  const serializeForViewer = (acl: PodRecord, viewerId: string) =>
+    store.serializeForViewer(acl, viewerId, (uid) => resolveDisplayName(acl.roomId, uid));
 
   const findSocketForUser = (roomId: string, userId: string): string | null => {
     for (const [socketId, m] of memberships) {
@@ -398,13 +450,17 @@ export function createPrivateRoomRelay(
     syncIsolation(roomId);
   };
 
-  const broadcastAcl = (acl: InternalPrivateRoomAcl): void => {
+  const broadcastAcl = (acl: PodRecord): void => {
     for (const [socketId, m] of memberships) {
       if (m.roomId !== acl.roomId) continue;
       io.to(socketId).emit('private:state', serializeForViewer(acl, m.userId));
     }
+    if (acl.isLocked) {
+      options.onVisibilityChanged?.(acl.roomId, acl.zoneId, Array.from(acl.occupants));
+    }
     syncIsolation(acl.roomId);
   };
+  broadcastAclRef = broadcastAcl;
 
   const getOutsideDoorPoint = (zone: ServerZoneDefinition): { x: number; y: number } => {
     if (zone.doorCollider) {
@@ -421,6 +477,8 @@ export function createPrivateRoomRelay(
     const safePos = getOutsideDoorPoint(zone);
     const acl = getOrCreateAcl(roomId, zone.zoneId);
     acl.occupants.delete(userId);
+    acl.gateGrants.delete(userId);
+    store.scheduleEmptyResetIfNeeded(acl);
 
     const member = rooms.get(roomId)?.get(userId);
     if (member) {
@@ -435,7 +493,7 @@ export function createPrivateRoomRelay(
       io.to(socketId).emit('private:ejected', {
         zoneId: zone.zoneId,
         position: safePos,
-        reason: 'Access revoked or room is locked.',
+        reason: 'Access revoked or pod is locked.',
       });
     }
     io.to(roomId).emit('room:event', {
@@ -463,30 +521,6 @@ export function createPrivateRoomRelay(
     return getPrivateZoneOfPoint(member.transform.position)?.zoneId ?? null;
   };
 
-  const handleOwnerGraceExpiry = (acl: InternalPrivateRoomAcl): void => {
-    acl.ownerGraceTimer = null;
-    // Transfer ownership to earliest remaining invited occupant if any exist.
-    const nextOwner = acl.invitedOrder.find(
-      (candidate) => candidate !== acl.ownerId && acl.occupants.has(candidate),
-    );
-    if (nextOwner) {
-      acl.ownerId = nextOwner;
-    } else if (acl.occupants.size === 0) {
-      acl.ownerId = null;
-      acl.isLocked = false;
-      acl.invitedUserIds.clear();
-      acl.invitedOrder.length = 0;
-      acl.pendingKnocks.clear();
-    } else {
-      const firstOccupant = Array.from(acl.occupants)[0] ?? null;
-      acl.ownerId = firstOccupant;
-      if (firstOccupant) {
-        addInvited(acl, firstOccupant);
-      }
-    }
-    broadcastAcl(acl);
-  };
-
   const enforceMovement = (
     roomId: string,
     userId: string,
@@ -495,9 +529,14 @@ export function createPrivateRoomRelay(
     readonly allowed: boolean;
     readonly position: { readonly x: number; readonly y: number };
     readonly rejectedZoneId?: string;
+    readonly previousZoneId?: string | null;
+    readonly currentZoneId?: string | null;
   } => {
+    const previousZoneId =
+      privateZones.find((z) => getOrCreateAcl(roomId, z.zoneId).occupants.has(userId))?.zoneId ??
+      null;
     const targetZone = getPrivateZoneOfPoint(pos);
-    const affectedAcls = new Set<InternalPrivateRoomAcl>();
+    const affectedAcls = new Set<PodRecord>();
 
     if (targetZone) {
       const acl = getOrCreateAcl(roomId, targetZone.zoneId);
@@ -508,10 +547,19 @@ export function createPrivateRoomRelay(
           io.to(socketId).emit('private:ejected', {
             zoneId: targetZone.zoneId,
             position: clamped,
-            reason: 'Locked private room — ask the owner for an invite.',
+            reason:
+              acl.accessMode === 'code_locked'
+                ? 'Locked private pod — enter the access code at the gate.'
+                : 'Locked private pod — ask the owner for an invite.',
           });
         }
-        return { allowed: false, position: clamped, rejectedZoneId: targetZone.zoneId };
+        return {
+          allowed: false,
+          position: clamped,
+          rejectedZoneId: targetZone.zoneId,
+          previousZoneId,
+          currentZoneId: previousZoneId,
+        };
       }
     }
 
@@ -522,8 +570,10 @@ export function createPrivateRoomRelay(
       if (wasIn !== isIn) {
         if (isIn) {
           acl.occupants.add(userId);
+          store.cancelEmptyReset(acl);
         } else {
           acl.occupants.delete(userId);
+          store.scheduleEmptyResetIfNeeded(acl);
         }
         affectedAcls.add(acl);
       }
@@ -533,7 +583,12 @@ export function createPrivateRoomRelay(
       broadcastAcl(acl);
     }
 
-    return { allowed: true, position: pos };
+    return {
+      allowed: true,
+      position: pos,
+      previousZoneId,
+      currentZoneId: targetZone?.zoneId ?? null,
+    };
   };
 
   const registerSocket = (socket: Socket): void => {
@@ -558,29 +613,213 @@ export function createPrivateRoomRelay(
       const ctx = getMember();
       const parsed = ZoneIdPayloadSchema.safeParse(raw);
       if (!ctx || !parsed.success) {
-        ack?.({ ok: false, error: 'Invalid claim request.' });
+        ack?.({ ok: false, code: 'INVALID_PAYLOAD', error: 'Invalid claim request.' });
         return;
       }
-      const zone = zoneMap.get(parsed.data.zoneId);
+      const zoneId = normalizeZoneId(parsed.data.zoneId);
+      const zone = zoneMap.get(zoneId);
       if (!zone) {
-        ack?.({ ok: false, error: 'Unknown private room.' });
+        ack?.({ ok: false, code: 'UNKNOWN_ZONE', error: 'Unknown private pod.' });
         return;
       }
       if (!isPointInsidePoly(ctx.member.transform.position, zone.polygon)) {
-        ack?.({ ok: false, error: 'Enter the room before claiming it.' });
+        ack?.({ ok: false, code: 'NOT_INSIDE', error: 'Enter the pod before locking it.' });
         return;
       }
 
       const acl = getOrCreateAcl(ctx.membership.roomId, zone.zoneId);
       if (acl.isLocked && acl.ownerId !== ctx.membership.userId) {
-        ack?.({ ok: false, error: 'Room is already claimed and locked.' });
+        ack?.({ ok: false, code: 'UNAUTHORIZED', error: 'Pod is already claimed and locked.' });
         return;
       }
 
       acl.ownerId = ctx.membership.userId;
+      acl.accessMode = 'invite_only';
       acl.isLocked = true;
+      acl.passcodeHash = null;
+      acl.passcodeSalt = null;
+      acl.lockGeneration += 1;
+      acl.gateGrants.clear();
       acl.occupants.add(ctx.membership.userId);
+      acl.gateGrants.set(ctx.membership.userId, acl.lockGeneration);
       addInvited(acl, ctx.membership.userId);
+      store.cancelEmptyReset(acl);
+      broadcastAcl(acl);
+      ack?.({
+        ok: true,
+        lockGeneration: acl.lockGeneration,
+        state: serializeForViewer(acl, ctx.membership.userId),
+      });
+    });
+
+    // P1.2: Set or rotate pod passcode (scrypt + random salt + monotonic lockGeneration).
+    socket.on('private:set_passcode', (raw: unknown, ack?: (res: PrivateRoomActionAck) => void) => {
+      void (async () => {
+        const ctx = getMember();
+        const parsed = SetPodPasscodePayloadSchema.safeParse(raw);
+        if (!ctx || !parsed.success) {
+          ack?.({
+            ok: false,
+            code: 'INVALID_PAYLOAD',
+            error: parsed.error?.issues[0]?.message ?? 'Passcode must be 4–8 letters or digits.',
+          });
+          return;
+        }
+        const zone = zoneMap.get(normalizeZoneId(parsed.data.zoneId));
+        if (!zone) {
+          ack?.({ ok: false, code: 'UNKNOWN_ZONE', error: 'Unknown private pod.' });
+          return;
+        }
+        const acl = getOrCreateAcl(ctx.membership.roomId, zone.zoneId);
+        const inside = isPointInsidePoly(ctx.member.transform.position, zone.polygon);
+        if (acl.isLocked) {
+          if (acl.ownerId !== ctx.membership.userId) {
+            ack?.({ ok: false, code: 'UNAUTHORIZED', error: 'Only the pod owner can change the code.' });
+            return;
+          }
+        } else if (!inside) {
+          ack?.({ ok: false, code: 'NOT_INSIDE', error: 'Enter the pod before setting an access code.' });
+          return;
+        }
+
+        const result = await store.setPasscode(
+          acl,
+          ctx.membership.userId,
+          parsed.data.passcode,
+          parsed.data.keepOccupants,
+        );
+        if (!result.ok) {
+          ack?.({ ok: false, ...(result.code ? { code: result.code } : {}), ...(result.error ? { error: result.error } : {}) });
+          return;
+        }
+        for (const ejectedId of result.ejectedUserIds) {
+          ejectUserOutside(ctx.membership.roomId, zone, ejectedId);
+        }
+        options.onAudit?.(
+          ctx.membership.roomId,
+          ctx.membership.userId,
+          ctx.member.displayName,
+          'private_pod:passcode_set',
+          zone.zoneId,
+          `gen=${result.lockGeneration}`,
+        );
+        broadcastAcl(acl);
+        ack?.({
+          ok: true,
+          ...(result.lockGeneration !== undefined ? { lockGeneration: result.lockGeneration } : {}),
+          generatedPasscode: parsed.data.passcode,
+          state: serializeForViewer(acl, ctx.membership.userId),
+        });
+      })();
+    });
+
+    // P1.2: Remove passcode & reset pod to `'open'`, invalidating unused grants.
+    socket.on('private:remove_passcode', (raw: unknown, ack?: (res: PrivateRoomActionAck) => void) => {
+      const ctx = getMember();
+      const parsed = RemovePasscodePayloadSchema.safeParse(raw);
+      if (!ctx || !parsed.success) {
+        ack?.({ ok: false, code: 'INVALID_PAYLOAD', error: 'Invalid remove passcode request.' });
+        return;
+      }
+      const zone = zoneMap.get(normalizeZoneId(parsed.data.zoneId));
+      if (!zone) {
+        ack?.({ ok: false, code: 'UNKNOWN_ZONE', error: 'Unknown private pod.' });
+        return;
+      }
+      const acl = getOrCreateAcl(ctx.membership.roomId, zone.zoneId);
+      if (acl.ownerId !== ctx.membership.userId) {
+        ack?.({ ok: false, code: 'UNAUTHORIZED', error: 'Only the pod owner can remove the passcode.' });
+        return;
+      }
+      const ejectedIds = store.removePasscode(acl, ctx.membership.userId, Boolean(parsed.data.ejectOthers));
+      for (const ejectedId of ejectedIds) {
+        ejectUserOutside(ctx.membership.roomId, zone, ejectedId);
+      }
+      broadcastAcl(acl);
+      ack?.({
+        ok: true,
+        lockGeneration: acl.lockGeneration,
+        state: serializeForViewer(acl, ctx.membership.userId),
+      });
+    });
+
+    // P1.2: Verify passcode at locked gate with scrypt + timingSafeEqual + rate limits.
+    socket.on('private:verify_passcode', (raw: unknown, ack?: (res: PrivateRoomActionAck) => void) => {
+      void (async () => {
+        const ctx = getMember();
+        const parsed = VerifyPodPasscodePayloadSchema.safeParse(raw);
+        if (!ctx || !parsed.success) {
+          ack?.({
+            ok: false,
+            code: 'INVALID_PAYLOAD',
+            error: parsed.error?.issues[0]?.message ?? 'Passcode must be 4–8 letters or digits.',
+          });
+          return;
+        }
+        const zone = zoneMap.get(normalizeZoneId(parsed.data.zoneId));
+        if (!zone) {
+          ack?.({ ok: false, code: 'UNKNOWN_ZONE', error: 'Unknown private pod.' });
+          return;
+        }
+        const acl = getOrCreateAcl(ctx.membership.roomId, zone.zoneId);
+        const ip = socket.handshake.address || socket.id;
+        const result = await store.verifyPasscode(
+          acl,
+          ctx.membership.userId,
+          parsed.data.passcode,
+          `${ctx.membership.roomId}:${ip}`,
+          () => memberships.has(socket.id),
+        );
+        if (!result.ok) {
+          ack?.({
+            ok: false,
+            ...(result.code ? { code: result.code } : {}),
+            ...(result.error ? { error: result.error } : {}),
+            ...(result.remainingAttempts !== undefined ? { remainingAttempts: result.remainingAttempts } : {}),
+            ...(result.retryAfterSec !== undefined ? { retryAfterSec: result.retryAfterSec } : {}),
+          });
+          return;
+        }
+        broadcastAcl(acl);
+        options.onAccessGranted?.(ctx.membership.roomId, ctx.membership.userId);
+        ack?.({
+          ok: true,
+          ...(result.lockGeneration !== undefined ? { lockGeneration: result.lockGeneration } : {}),
+          state: serializeForViewer(acl, ctx.membership.userId),
+        });
+      })();
+    });
+
+    // P1.2 / P1.3: Owner-controlled pod privacy & bypass settings.
+    socket.on('private:update_settings', (raw: unknown, ack?: (res: PrivateRoomActionAck) => void) => {
+      const ctx = getMember();
+      const parsed = UpdatePodSettingsPayloadSchema.safeParse(raw);
+      if (!ctx || !parsed.success) {
+        ack?.({ ok: false, code: 'INVALID_PAYLOAD', error: 'Invalid pod settings payload.' });
+        return;
+      }
+      const zone = zoneMap.get(normalizeZoneId(parsed.data.zoneId));
+      if (!zone) {
+        ack?.({ ok: false, code: 'UNKNOWN_ZONE', error: 'Unknown private pod.' });
+        return;
+      }
+      const acl = getOrCreateAcl(ctx.membership.roomId, zone.zoneId);
+      if (acl.ownerId !== ctx.membership.userId) {
+        ack?.({ ok: false, code: 'UNAUTHORIZED', error: 'Only the pod owner can change pod settings.' });
+        return;
+      }
+      if (parsed.data.showNamesToOutsiders !== undefined) {
+        acl.showNamesToOutsiders = parsed.data.showNamesToOutsiders;
+      }
+      if (parsed.data.allowBypassForOwnerOrInvite !== undefined) {
+        acl.allowBypassForOwnerOrInvite = parsed.data.allowBypassForOwnerOrInvite;
+      }
+      if (parsed.data.allowKnocks !== undefined) {
+        acl.allowKnocks = parsed.data.allowKnocks;
+        if (!acl.allowKnocks) {
+          acl.pendingKnocks.clear();
+        }
+      }
       broadcastAcl(acl);
       ack?.({ ok: true, state: serializeForViewer(acl, ctx.membership.userId) });
     });
@@ -589,20 +828,22 @@ export function createPrivateRoomRelay(
       const ctx = getMember();
       const parsed = ZoneIdPayloadSchema.safeParse(raw);
       if (!ctx || !parsed.success) {
-        ack?.({ ok: false, error: 'Invalid unlock request.' });
+        ack?.({ ok: false, code: 'INVALID_PAYLOAD', error: 'Invalid unlock request.' });
         return;
       }
       const acl = getOrCreateAcl(ctx.membership.roomId, parsed.data.zoneId);
       if (acl.ownerId !== ctx.membership.userId) {
-        ack?.({ ok: false, error: 'Only the room owner can unlock this room.' });
+        ack?.({ ok: false, code: 'UNAUTHORIZED', error: 'Only the pod owner can unlock this pod.' });
         return;
       }
 
-      acl.isLocked = false;
-      acl.ownerId = null;
-      acl.pendingKnocks.clear();
+      store.removePasscode(acl, ctx.membership.userId, false);
       broadcastAcl(acl);
-      ack?.({ ok: true, state: serializeForViewer(acl, ctx.membership.userId) });
+      ack?.({
+        ok: true,
+        lockGeneration: acl.lockGeneration,
+        state: serializeForViewer(acl, ctx.membership.userId),
+      });
     });
 
     socket.on('private:invite', (raw: unknown, ack?: (res: PrivateRoomActionAck) => void) => {
@@ -638,21 +879,25 @@ export function createPrivateRoomRelay(
       const ctx = getMember();
       const parsed = ZoneIdPayloadSchema.safeParse(raw);
       if (!ctx || !parsed.success) {
-        ack?.({ ok: false, error: 'Invalid knock request.' });
+        ack?.({ ok: false, code: 'INVALID_PAYLOAD', error: 'Invalid knock request.' });
         return;
       }
-      const zone = zoneMap.get(parsed.data.zoneId);
+      const zone = zoneMap.get(normalizeZoneId(parsed.data.zoneId));
       if (!zone) {
-        ack?.({ ok: false, error: 'Unknown private room.' });
+        ack?.({ ok: false, code: 'UNKNOWN_ZONE', error: 'Unknown private pod.' });
         return;
       }
       const acl = getOrCreateAcl(ctx.membership.roomId, zone.zoneId);
       if (!acl.isLocked) {
-        ack?.({ ok: false, error: 'Room is unlocked — walk right in.' });
+        ack?.({ ok: false, error: 'Pod is unlocked — walk right in.' });
+        return;
+      }
+      if (!acl.allowKnocks) {
+        ack?.({ ok: false, code: 'UNAUTHORIZED', error: 'This pod is Code Only — knocking is disabled.' });
         return;
       }
       if (isAuthorized(acl, ctx.membership.userId)) {
-        ack?.({ ok: false, error: 'You already have access to this room.' });
+        ack?.({ ok: false, error: 'You already have access to this pod.' });
         return;
       }
 
@@ -696,6 +941,9 @@ export function createPrivateRoomRelay(
       acl.pendingKnocks.delete(parsed.data.requesterId);
       if (parsed.data.approve) {
         addInvited(acl, parsed.data.requesterId);
+        // Grant entry for the current lockGeneration when owner explicitly approves a knock.
+        acl.gateGrants.set(parsed.data.requesterId, acl.lockGeneration);
+        options.onAccessGranted?.(ctx.membership.roomId, parsed.data.requesterId);
         const targetSocketId = findSocketForUser(ctx.membership.roomId, parsed.data.requesterId);
         if (targetSocketId) {
           io.to(targetSocketId).emit('private:invited', {
@@ -715,14 +963,14 @@ export function createPrivateRoomRelay(
         ack?.({ ok: false, error: 'Invalid kick request.' });
         return;
       }
-      const zone = zoneMap.get(parsed.data.zoneId);
+      const zone = zoneMap.get(normalizeZoneId(parsed.data.zoneId));
       if (!zone) {
-        ack?.({ ok: false, error: 'Unknown private room.' });
+        ack?.({ ok: false, error: 'Unknown private pod.' });
         return;
       }
       const acl = getOrCreateAcl(ctx.membership.roomId, zone.zoneId);
       if (acl.ownerId !== ctx.membership.userId) {
-        ack?.({ ok: false, error: 'Only the room owner can revoke access.' });
+        ack?.({ ok: false, error: 'Only the pod owner can revoke access.' });
         return;
       }
       if (parsed.data.targetUserId === ctx.membership.userId) {
@@ -731,6 +979,7 @@ export function createPrivateRoomRelay(
       }
 
       acl.invitedUserIds.delete(parsed.data.targetUserId);
+      acl.gateGrants.delete(parsed.data.targetUserId);
       const idx = acl.invitedOrder.indexOf(parsed.data.targetUserId);
       if (idx !== -1) acl.invitedOrder.splice(idx, 1);
       ejectUserOutside(ctx.membership.roomId, zone, parsed.data.targetUserId);
@@ -897,15 +1146,15 @@ export function createPrivateRoomRelay(
   return {
     registerSocket,
     onUserJoin: (socket, roomId, userId, pos) => {
-      // Cancel pending owner grace timer if owner reconnected cleanly.
+      // Cancel pending owner grace / empty-pod reset timer if returning inside.
       for (const zone of privateZones) {
         const acl = getOrCreateAcl(roomId, zone.zoneId);
-        if (acl.ownerId === userId && acl.ownerGraceTimer) {
-          clearTimeout(acl.ownerGraceTimer);
-          acl.ownerGraceTimer = null;
+        if (acl.ownerId === userId) {
+          store.cancelOwnerGrace(acl);
         }
         if (isPointInsidePoly(pos, zone.polygon) && isAuthorized(acl, userId)) {
           acl.occupants.add(userId);
+          store.cancelEmptyReset(acl);
         }
         socket.emit('private:state', serializeForViewer(acl, userId));
       }
@@ -916,24 +1165,24 @@ export function createPrivateRoomRelay(
       }
       for (const zone of privateZones) {
         const acl = getOrCreateAcl(roomId, zone.zoneId);
-        acl.occupants.delete(userId);
+        const wasOccupant = acl.occupants.delete(userId);
         if (acl.ownerId === userId) {
-          // Preserve invite/ownership across brief Wi-Fi drops before reassigning.
-          if (acl.ownerGraceTimer) {
-            clearTimeout(acl.ownerGraceTimer);
-          }
-          acl.ownerGraceTimer = setTimeout(() => {
-            handleOwnerGraceExpiry(acl);
-          }, ownerGraceMs);
-          acl.ownerGraceTimer.unref?.();
+          store.scheduleOwnerGrace(acl);
+        }
+        if (wasOccupant) {
+          store.scheduleEmptyResetIfNeeded(acl);
         }
         broadcastAcl(acl);
       }
     },
     enforceMovement,
     isAuthorizedForZone: (roomId, zoneId, userId) => {
-      const acl = acls.get(aclKey(roomId, zoneId));
+      const acl = store.getRecord(roomId, zoneId);
       return acl ? isAuthorized(acl, userId) : true;
+    },
+    isZoneLocked: (roomId, zoneId) => {
+      const acl = store.getRecord(roomId, zoneId);
+      return Boolean(acl?.isLocked);
     },
     isDynamicRoomMember: (roomId, privateRoomId, userId) => {
       const dr = dynamicRooms.get(privateRoomId);
@@ -947,18 +1196,16 @@ export function createPrivateRoomRelay(
     grantInviteAccess: (roomId, zoneId, userId) => {
       const acl = getOrCreateAcl(roomId, zoneId);
       addInvited(acl, userId);
+      acl.gateGrants.set(userId, acl.lockGeneration);
       acl.pendingKnocks.delete(userId);
+      options.onAccessGranted?.(roomId, userId);
       broadcastAcl(acl);
     },
     syncIsolation,
     isolation,
+    store,
     dispose: () => {
-      for (const acl of acls.values()) {
-        if (acl.ownerGraceTimer) {
-          clearTimeout(acl.ownerGraceTimer);
-          acl.ownerGraceTimer = null;
-        }
-      }
+      store.dispose();
       for (const dr of dynamicRooms.values()) {
         if (dr.cleanupTimer) clearTimeout(dr.cleanupTimer);
       }

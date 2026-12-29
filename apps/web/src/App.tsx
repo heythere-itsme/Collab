@@ -14,12 +14,18 @@ import { useRoomStore } from './store/useRoomStore';
 import { AudioResumeBanner } from './ui/AudioResumeBanner';
 import { BasicHud } from './ui/BasicHud';
 import { BlockedUsersPanel } from './ui/BlockedUsersPanel';
-import { CanvasViewport, teleportLocalAvatar } from './ui/CanvasViewport';
+import {
+  CanvasViewport,
+  clearGatePrompt,
+  dismissGatePrompt,
+  teleportLocalAvatar,
+} from './ui/CanvasViewport';
 import { ChatHub } from './ui/ChatHub';
 import { EmojiBurst } from './ui/EmojiBurst';
 import { LobbyScreen } from './ui/LobbyScreen';
 import { MiniMap } from './ui/MiniMap';
 import { ModerationQueueDrawer } from './ui/ModerationQueueDrawer';
+import { PasscodeGateDialog } from './ui/PasscodeGateDialog';
 import { PosterViewerModal } from './ui/PosterViewerModal';
 import { PrivateRoomControls } from './ui/PrivateRoomControls';
 import { ReportModal } from './ui/ReportModal';
@@ -39,6 +45,8 @@ export function App(): ReactElement {
   const setModQueueOpen = useRoomStore((s) => s.setModQueueOpen);
   const activeBillboardSlot = useRoomStore((s) => s.activeBillboardSlot);
   const setActiveBillboardSlot = useRoomStore((s) => s.setActiveBillboardSlot);
+  const activePasscodeZoneId = useRoomStore((s) => s.activePasscodeZoneId);
+  const setActivePasscodeZoneId = useRoomStore((s) => s.setActivePasscodeZoneId);
   const megaphoneBanner = useRoomStore((s) => s.megaphoneBanner);
   const serverMutedBanner = useRoomStore((s) => s.serverMutedBanner);
   const isInRoom = connectionStatus === 'connected' || connectionStatus === 'reconnecting';
@@ -170,6 +178,22 @@ export function App(): ReactElement {
             >
               Server-muted: {serverMutedBanner}
             </div>
+          )}
+          {activePasscodeZoneId && (
+            <PasscodeGateDialog
+              zoneId={activePasscodeZoneId}
+              onUnlocked={(zoneId) => {
+                clearGatePrompt(zoneId);
+                setActivePasscodeZoneId(null);
+                useRoomStore
+                  .getState()
+                  .setPrivateRoomNotice(`Unlocked ${zoneId} — walk right in.`);
+              }}
+              onDismiss={(zoneId) => {
+                dismissGatePrompt(zoneId);
+                setActivePasscodeZoneId(null);
+              }}
+            />
           )}
           <VideoRoomOverlay />
         </>

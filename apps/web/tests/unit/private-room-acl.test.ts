@@ -49,11 +49,12 @@ describe('F1.2 SFU-level private-room subscription isolation', () => {
     expect(ownerDeny?.trackSids).toEqual(['TR_OUT_AUDIO']);
   });
 
-  it('loads private_invite zones and doorColliders from the expanded 80x56 floorplan', () => {
+  it('loads private_invite pods, doorColliders, and gateTriggers from the expanded 80x56 floorplan', () => {
     const zones = loadServerFloorplanZones();
-    const vaultA = zones.find((z) => z.zoneId === 'private-vault-a');
-    expect(vaultA?.kind).toBe('private_invite');
-    expect(vaultA?.doorCollider?.name).toBe('door_private_vault_a');
+    const pod1 = zones.find((z) => z.zoneId === 'private-pod-1');
+    expect(pod1?.kind).toBe('private_invite');
+    expect(pod1?.doorCollider?.name).toBe('door_private_pod_1');
+    expect(pod1?.gateTrigger?.name).toBe('trigger_private_pod_1');
   });
 });
 

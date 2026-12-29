@@ -1,12 +1,14 @@
 /**
- * @fileoverview Private-room ACL controls panel rendered near invite-only
- * vaults (`private-vault-a`, `private-vault-b`) PLUS dynamic temporary
- * invite-only rooms (`R1.2`). Supports Claim & Lock, invite online peer
- * search, Approve/Deny Knock requests, Kick/Revoke, Transfer Ownership, Unlock,
- * outsider Knock button, and creating/joining/chatting/dissolving dynamic
- * private rooms without revealing locked room contents.
+ * @fileoverview Private-pod access controls rendered for compact passcode-gated
+ * pods (`private-pod-1`..`private-pod-4`, P1.1/P1.2) PLUS dynamic temporary
+ * invite-only rooms (`R1.2`). Features the compact non-blocking in-room
+ * *"Set Access Code to Lock Pod"* banner (custom code, random 4-digit PIN
+ * generator, copy code), owner rotation/settings (`showNamesToOutsiders`,
+ * `allowBypassForOwnerOrInvite`, `Code Only`), pending knock approvals, and
+ * outsider `Enter Access Code` trigger.
  * @module @collab/web/ui/PrivateRoomControls
  * @see F1.2 — Invite-only private rooms with strict access & acoustic isolation
+ * @see P1.2 — Approach-triggered passcode gate dialog & occupied access lock
  * @see R1.2 — Ability 1: Create isolated private chat & audio rooms
  */
 
@@ -31,8 +33,12 @@ export function PrivateRoomControls(): ReactElement | null {
   const dynamicChatMessages = useRoomStore((s) => s.dynamicChatMessages);
   const canCreateDynamic = useHasPermission('create_private_room');
 
+  const setActivePasscodeZoneId = useRoomStore((s) => s.setActivePasscodeZoneId);
   const [inviteQuery, setInviteQuery] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [passcodeDraft, setPasscodeDraft] = useState('');
+  const [activePodCodeCopy, setActivePodCodeCopy] = useState<Record<string, string>>({});
+  const [keepOccupantsOnRotate, setKeepOccupantsOnRotate] = useState(true);
   const [dynPanelOpen, setDynPanelOpen] = useState(false);
   const [dynTitle, setDynTitle] = useState('');
   const [dynMode, setDynMode] = useState<'audio_chat' | 'chat_only'>('audio_chat');
@@ -46,15 +52,33 @@ export function PrivateRoomControls(): ReactElement | null {
     return null;
   }
 
+  const generatePin4 = (): string => {
+    const arr = new Uint32Array(1);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(arr);
+      return String(1000 + (arr[0]! % 9000));
+    }
+    return String(1000 + Math.floor(Math.random() * 9000));
+  };
+
+  const handleCopyCode = async (codeToCopy: string): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(codeToCopy);
+      setFeedback(`Copied code ${codeToCopy} to clipboard.`);
+    } catch {
+      setFeedback(`Share code: ${codeToCopy}`);
+    }
+  };
+
   const privateZones = floorplan.privateZones.filter((z) => z.kind === 'private_invite');
-  // Show controls when inside a private room OR within 220px of its doorway.
+  // Show controls when inside a private pod OR within 160px of its doorway.
   const activeZone =
     privateZones.find((z) => z.zoneId === localZoneName) ??
     privateZones.find((z) => {
       if (!z.doorCollider) return false;
       const dx = z.doorCollider.x + z.doorCollider.width / 2 - localPosition.x;
       const dy = z.doorCollider.y + z.doorCollider.height / 2 - localPosition.y;
-      return Math.hypot(dx, dy) <= 220;
+      return Math.hypot(dx, dy) <= 160;
     }) ??
     null;
 
@@ -103,7 +127,8 @@ export function PrivateRoomControls(): ReactElement | null {
   const isInside = activeZone !== null && localZoneName === activeZone.zoneId;
   const isLocked = Boolean(acl?.isLocked);
   const isOwner = acl?.ownerId === identity;
-  const isInvited = isOwner || Boolean(acl?.invitedUserIds.includes(identity));
+  const canEnter = acl?.canEnter ?? (!isLocked || isOwner || Boolean(acl?.invitedUserIds.includes(identity)));
+  const activeSavedCode = activeZone ? activePodCodeCopy[activeZone.zoneId] : undefined;
 
   const peerCandidates = Object.values(remotePeers).filter((p) => {
     const q = inviteQuery.trim().toLowerCase();
@@ -160,37 +185,219 @@ export function PrivateRoomControls(): ReactElement | null {
           </header>
 
           {!isLocked && isInside && (
-            <button
-              type="button"
-              onClick={() =>
-                void handleAction(
-                  () => socketClient.claimPrivateRoom(activeZone.zoneId),
-                  'Room claimed and locked.',
-                )
-              }
-              className="w-full rounded-lg bg-avatar-remote px-3 py-1.5 font-semibold text-canvas-bg hover:brightness-110 focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none"
-            >
-              Claim & Lock Room
-            </button>
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold text-ui-text">
+                Set Access Code to Lock Pod
+              </p>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={passcodeDraft}
+                  onChange={(e) => setPasscodeDraft(e.target.value)}
+                  maxLength={8}
+                  placeholder="4–8 chars / PIN"
+                  aria-label="Pod access code"
+                  className="font-pixel flex-1 rounded border-2 border-ui-border bg-ui-panel px-2 py-1 text-[11px] text-ui-text tabular-nums focus:border-avatar-remote focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setPasscodeDraft(generatePin4())}
+                  className="pixel-btn shrink-0 rounded bg-ui-surface-alt px-2 py-1 text-[10px] font-semibold text-ui-text"
+                >
+                  Random PIN
+                </button>
+              </div>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  disabled={!/^[A-Za-z0-9]{4,8}$/.test(passcodeDraft.trim())}
+                  onClick={() =>
+                    void handleAction(async () => {
+                      const code = passcodeDraft.trim();
+                      const res = await socketClient.setPodPasscode(activeZone.zoneId, code, true);
+                      if (res.ok) {
+                        setActivePodCodeCopy((prev) => ({
+                          ...prev,
+                          [activeZone.zoneId]: res.generatedPasscode ?? code,
+                        }));
+                        setPasscodeDraft('');
+                      }
+                      return res;
+                    }, 'Pod locked with access code.')
+                  }
+                  className="pixel-btn flex-1 rounded-lg border-avatar-remote bg-avatar-remote px-3 py-1.5 font-semibold text-canvas-bg disabled:opacity-50"
+                >
+                  Lock Pod
+                </button>
+                {passcodeDraft.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCode(passcodeDraft.trim())}
+                    className="pixel-btn rounded-lg bg-ui-control-idle px-2.5 py-1.5 text-[10px] font-semibold text-ui-text"
+                  >
+                    Copy
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleAction(
+                    () => socketClient.claimPrivateRoom(activeZone.zoneId),
+                    'Pod claimed as invite-only.',
+                  )
+                }
+                className="w-full text-[10px] text-ui-text-muted hover:text-ui-text hover:underline"
+              >
+                Or lock as Invite-Only
+              </button>
+            </div>
           )}
 
-          {isLocked && !isInvited && (
-            <button
-              type="button"
-              onClick={() =>
-                void handleAction(
-                  () => socketClient.knockPrivateRoom(activeZone.zoneId),
-                  'Knock sent to room owner.',
-                )
-              }
-              className="w-full rounded-lg border border-avatar-remote px-3 py-1.5 font-semibold text-avatar-remote hover:bg-avatar-remote/20 focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none"
-            >
-              Knock to Request Entry
-            </button>
+          {isLocked && !canEnter && (
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setActivePasscodeZoneId(activeZone.zoneId)}
+                className="pixel-btn w-full rounded-lg border-zone-highlight bg-zone-highlight px-3 py-1.5 font-semibold text-canvas-bg"
+              >
+                Enter Access Code
+              </button>
+              {acl?.allowKnocks !== false && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleAction(
+                      () => socketClient.knockPrivateRoom(activeZone.zoneId),
+                      'Knock sent to pod owner.',
+                    )
+                  }
+                  className="w-full rounded-lg border border-avatar-remote px-3 py-1.5 font-semibold text-avatar-remote hover:bg-avatar-remote/20 focus-visible:ring-2 focus-visible:ring-avatar-local focus-visible:outline-none"
+                >
+                  Knock to Request Entry
+                </button>
+              )}
+            </div>
           )}
 
           {isOwner && acl && (
             <div className="space-y-2 border-t border-wall-fill/70 pt-2">
+              {activeSavedCode && (
+                <div className="flex items-center justify-between rounded border border-ui-border bg-ui-panel px-2 py-1 text-[10px]">
+                  <span className="font-pixel text-ui-text-muted tabular-nums">
+                    Code: <strong className="text-ui-text">{activeSavedCode}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCode(activeSavedCode)}
+                    className="font-semibold text-avatar-local hover:underline"
+                  >
+                    Copy Code
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <div className="flex gap-1">
+                  <input
+                    type="text"
+                    value={passcodeDraft}
+                    onChange={(e) => setPasscodeDraft(e.target.value)}
+                    maxLength={8}
+                    placeholder="Rotate code..."
+                    aria-label="New pod access code"
+                    className="font-pixel flex-1 rounded border border-ui-border bg-ui-panel px-2 py-1 text-[10px] text-ui-text tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPasscodeDraft(generatePin4())}
+                    className="rounded bg-ui-surface-alt px-1.5 py-1 text-[10px]"
+                  >
+                    PIN
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!/^[A-Za-z0-9]{4,8}$/.test(passcodeDraft.trim())}
+                    onClick={() =>
+                      void handleAction(async () => {
+                        const code = passcodeDraft.trim();
+                        const res = await socketClient.setPodPasscode(
+                          activeZone.zoneId,
+                          code,
+                          keepOccupantsOnRotate,
+                        );
+                        if (res.ok) {
+                          setActivePodCodeCopy((prev) => ({
+                            ...prev,
+                            [activeZone.zoneId]: res.generatedPasscode ?? code,
+                          }));
+                          setPasscodeDraft('');
+                        }
+                        return res;
+                      }, 'Access code rotated.')
+                    }
+                    className="rounded bg-avatar-remote px-2 py-1 text-[10px] font-semibold text-canvas-bg disabled:opacity-50"
+                  >
+                    Rotate
+                  </button>
+                </div>
+                <div className="flex flex-col gap-1 pt-1 text-[10px] text-ui-text-muted">
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={keepOccupantsOnRotate}
+                      onChange={(e) => setKeepOccupantsOnRotate(e.target.checked)}
+                    />
+                    Keep current occupants inside on rotate
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={acl.showNamesToOutsiders}
+                      onChange={(e) =>
+                        void handleAction(() =>
+                          socketClient.updatePodSettings({
+                            zoneId: activeZone.zoneId,
+                            showNamesToOutsiders: e.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                    Show names to outsiders
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={acl.allowBypassForOwnerOrInvite}
+                      onChange={(e) =>
+                        void handleAction(() =>
+                          socketClient.updatePodSettings({
+                            zoneId: activeZone.zoneId,
+                            allowBypassForOwnerOrInvite: e.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                    Allow Creator/Invite bypass
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={!acl.allowKnocks}
+                      onChange={(e) =>
+                        void handleAction(() =>
+                          socketClient.updatePodSettings({
+                            zoneId: activeZone.zoneId,
+                            allowKnocks: !e.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                    Code Only (hide knock option)
+                  </label>
+                </div>
+              </div>
+
               <div className="space-y-1">
                 <input
                   type="text"
@@ -312,14 +519,21 @@ export function PrivateRoomControls(): ReactElement | null {
               <button
                 type="button"
                 onClick={() =>
-                  void handleAction(
-                    () => socketClient.unlockPrivateRoom(activeZone.zoneId),
-                    'Room unlocked.',
-                  )
+                  void handleAction(async () => {
+                    const res = await socketClient.removePodPasscode(activeZone.zoneId, false);
+                    if (res.ok) {
+                      setActivePodCodeCopy((prev) => {
+                        const next = { ...prev };
+                        delete next[activeZone.zoneId];
+                        return next;
+                      });
+                    }
+                    return res;
+                  }, 'Pod unlocked.')
                 }
                 className="w-full rounded-lg border border-wall-fill px-3 py-1 text-[11px] font-medium text-slate-200 hover:bg-wall-fill/50"
               >
-                Unlock Room
+                Unlock Pod
               </button>
             </div>
           )}

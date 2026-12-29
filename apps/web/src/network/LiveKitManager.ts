@@ -424,22 +424,56 @@ export class LiveKitManager {
       const packet = decodePositionPacket(payload);
       if (!packet) return;
 
-      const applied = useRoomStore
-        .getState()
-        .applyRemotePosition(participant.identity, packet.x, packet.y, packet.seq, packet.ts);
+      // WHY (P1.3 anti-peek): Defensively drop any DataChannel coordinate packet
+      // placing a peer inside a locked private pod the local user cannot access.
+      const store = useRoomStore.getState();
+      const targetZone = store.floorplan?.privateZones.find((z) => {
+        if (z.kind !== 'private_invite') return false;
+        const b = z.bounds;
+        return (
+          packet.x >= b.x &&
+          packet.x <= b.x + b.width &&
+          packet.y >= b.y &&
+          packet.y <= b.y + b.height
+        );
+      });
+      if (targetZone) {
+        const acl = store.privateRooms[targetZone.zoneId];
+        const canSee =
+          !acl?.isLocked ||
+          acl.canEnter === true ||
+          store.localZoneName === targetZone.zoneId ||
+          acl.ownerId === store.identity;
+        if (!canSee) {
+          spatialAudioEngine.removePeer(participant.identity);
+          store.removeRemotePeer(participant.identity);
+          return;
+        }
+      }
+
+      const applied = store.applyRemotePosition(
+        participant.identity,
+        packet.x,
+        packet.y,
+        packet.seq,
+        packet.ts,
+      );
       if (applied) {
         spatialAudioEngine.setPeerPosition(participant.identity, packet.x, packet.y);
-        useRoomStore
-          .getState()
-          .setPeerZone(participant.identity, spatialAudioEngine.getPeerZone(participant.identity));
-        if (useRoomStore.getState().activeVideoZoneId) {
+        store.setPeerZone(participant.identity, spatialAudioEngine.getPeerZone(participant.identity));
+        if (store.activeVideoZoneId) {
           this.syncVideoCallAudioBypass();
         }
       }
     });
 
     room.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
-      useRoomStore.getState().setActiveSpeakers(speakers.map((s) => s.identity));
+      // WHY (P1.3 anti-peek): Hide speaking/VAD activity for peers inside locked pods.
+      const store = useRoomStore.getState();
+      const filtered = speakers
+        .map((s) => s.identity)
+        .filter((id) => id === store.identity || id in store.remotePeers);
+      store.setActiveSpeakers(filtered);
     });
 
     room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
@@ -628,6 +662,22 @@ export class LiveKitManager {
     const bytes = TEXT_ENCODER.encode(
       JSON.stringify({ x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100, seq: this.seq, ts: now }),
     );
+    // WHY (P1.3 anti-peek): When inside a locked private pod, scope 20Hz
+    // DataChannel coordinate broadcasts strictly to authorized co-occupants so
+    // outsiders never receive interior (x, y) coordinates over WebRTC.
+    const store = useRoomStore.getState();
+    const zoneAcl = store.localZoneName ? store.privateRooms[store.localZoneName] : undefined;
+    if (zoneAcl?.isLocked) {
+      const authorizedDestinations = zoneAcl.occupants.filter((id) => id !== store.identity);
+      if (authorizedDestinations.length === 0) {
+        return;
+      }
+      await this.room.localParticipant.publishData(bytes, {
+        reliable: false,
+        destinationIdentities: authorizedDestinations,
+      });
+      return;
+    }
     await this.room.localParticipant.publishData(bytes, { reliable: false });
   }
 }

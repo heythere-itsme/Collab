@@ -28,6 +28,12 @@
   --color-ui-amber: #f59e0b;
   --color-ui-amber-bg: #3b2f16;
   --color-ui-control-idle: #383a40;
+  --color-private-fog-core: #0b0e17;
+  --color-private-fog-mid: #121826;
+  --color-private-fog-edge: #1b202b;
+  --color-private-fog-mist: #1a2233;
+  --color-private-fog-glow-locked: #ef4444;
+  --color-private-fog-glow-open: #22c55e;
 
   --font-pixel: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', 'Consolas', 'Courier New', monospace;
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -51,6 +57,12 @@
   --color-ui-amber: #f59e0b;
   --color-ui-amber-bg: #3b2f16;
   --color-ui-control-idle: #383a40;
+  --color-private-fog-core: #0b0e17;
+  --color-private-fog-mid: #121826;
+  --color-private-fog-edge: #1b202b;
+  --color-private-fog-mist: #1a2233;
+  --color-private-fog-glow-locked: #ef4444;
+  --color-private-fog-glow-open: #22c55e;
 }
 
 @layer base {

@@ -14,6 +14,7 @@ import { COLORS, type ColorTokenKey } from '../config/colors.config';
 import { PHYSICS_CONFIG } from '../config/physics.config';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
 import type { VaultVisualState } from '../engine/canvas/PixelOfficeRenderer';
+import type { PodFogState } from '../engine/canvas/PrivateFogRenderer';
 import { StageManager } from '../engine/canvas/StageManager';
 import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
@@ -27,9 +28,19 @@ interface AvatarReadout {
 }
 
 let activeTeleportHandler: ((x: number, y: number) => void) | null = null;
+let activeGateDismissHandler: ((zoneId: string) => void) | null = null;
+let activeGateClearHandler: ((zoneId: string) => void) | null = null;
 
 export function teleportLocalAvatar(x: number, y: number): void {
   activeTeleportHandler?.(x, y);
+}
+
+export function dismissGatePrompt(zoneId: string): void {
+  activeGateDismissHandler?.(zoneId);
+}
+
+export function clearGatePrompt(zoneId: string): void {
+  activeGateClearHandler?.(zoneId);
 }
 
 export function CanvasViewport(): ReactElement {
@@ -63,6 +74,12 @@ export function CanvasViewport(): ReactElement {
     stageRef.current = stage;
     activeTeleportHandler = (x, y) => {
       stage.forcePosition(x, y);
+    };
+    activeGateDismissHandler = (zoneId) => {
+      stage.dismissGateTrigger(zoneId);
+    };
+    activeGateClearHandler = (zoneId) => {
+      stage.clearGateTriggerZone(zoneId);
     };
 
     const initialSpawn = useRoomStore.getState().deepLinkSpawn;
@@ -119,11 +136,37 @@ export function CanvasViewport(): ReactElement {
           });
         }
       },
+      (zoneId) => {
+        if (!aborted) {
+          useRoomStore.getState().setActivePasscodeZoneId(zoneId);
+        }
+      },
+      () => {
+        const s = useRoomStore.getState();
+        const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+        const typing =
+          Boolean(active) &&
+          (active!.tagName === 'INPUT' ||
+            active!.tagName === 'TEXTAREA' ||
+            active!.tagName === 'SELECT' ||
+            active!.isContentEditable);
+        return (
+          typing ||
+          s.activeVideoZoneId !== null ||
+          s.activePasscodeZoneId !== null ||
+          s.rolesModalOpen ||
+          s.modQueueOpen ||
+          s.activeBillboardSlot !== null ||
+          s.reportModalTarget !== null
+        );
+      },
     );
 
     return () => {
       aborted = true;
       activeTeleportHandler = null;
+      activeGateDismissHandler = null;
+      activeGateClearHandler = null;
       stageRef.current = null;
       stage.destroy();
     };
@@ -189,24 +232,43 @@ export function CanvasViewport(): ReactElement {
     stageRef.current?.setMemberRoleBadges(badgeMap);
   }, [accessSnapshot, activeVideoZoneId, displayName, identity, isMuted, localZoneName, privateRooms, remotePeers]);
 
-  // F1.2 + D2.4: Sync dynamic locked `doorCollider`s and frosted privacy veils/LEDs.
+  // F1.2 + P1.2 + P1.3: Sync dynamic locked `doorCollider`s, keypad LEDs, trigger status, and dark fog veils.
   useEffect(() => {
     if (!floorplan || !stageRef.current) return;
     const locked = new Set<string>();
     const vaultStates = new Map<string, VaultVisualState>();
+    const fogStates = new Map<string, PodFogState>();
+    const podStatuses: Record<string, { readonly isLocked: boolean; readonly canEnter: boolean }> = {};
+    const triggerZoneId = stageRef.current.getActiveTriggerZoneId();
 
     for (const zone of floorplan.privateZones) {
       if (zone.kind !== 'private_invite') continue;
       const acl = privateRooms[zone.zoneId];
       const isLocked = Boolean(acl?.isLocked);
-      const allowed = !isLocked || acl?.ownerId === identity || Boolean(acl?.invitedUserIds.includes(identity));
+      const accessMode = acl?.accessMode ?? 'open';
+      const occupantCount = acl?.occupantCount ?? 0;
+      const isInside = localZoneName === zone.zoneId;
+      const allowed =
+        acl?.canEnter ??
+        (!isLocked || acl?.ownerId === identity || Boolean(acl?.invitedUserIds.includes(identity)));
 
       vaultStates.set(zone.zoneId, {
         isLocked,
-        isAuthorized: allowed,
-        hasPendingKnocks: (acl?.pendingKnocks.length ?? 0) > 0,
-        occupantCount: acl?.occupantCount ?? 0,
+        isAuthorized: allowed || isInside,
+        hasPendingKnocks: Boolean(acl?.hasPendingKnocks ?? (acl?.pendingKnocks.length ?? 0) > 0),
+        occupantCount,
+        accessMode,
       });
+
+      fogStates.set(zone.zoneId, {
+        isLocked,
+        accessMode,
+        occupantCount,
+        isInsideAndAuthorized: isInside && (allowed || !isLocked),
+        isViewerInTrigger: triggerZoneId === zone.zoneId,
+      });
+
+      podStatuses[zone.zoneId] = { isLocked, canEnter: allowed };
 
       if (zone.doorCollider && isLocked && !allowed) {
         locked.add(zone.doorCollider.name);
@@ -215,7 +277,9 @@ export function CanvasViewport(): ReactElement {
 
     stageRef.current.setLockedDoorNames(locked);
     stageRef.current.setVaultVisualStates(vaultStates);
-  }, [floorplan, identity, privateRooms]);
+    stageRef.current.setPodFogStates(fogStates);
+    stageRef.current.setPodStatuses(podStatuses);
+  }, [floorplan, identity, localZoneName, privateRooms]);
 
   return (
     <div
