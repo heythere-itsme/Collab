@@ -7,6 +7,7 @@
  * @see Step 1.1 — Monorepo scaffold, typed configs, and shared schemas
  * @see D2.1 — Crisp pixel art pipeline & color discipline
  * @see D2.5 — Cohesive retro-modern chunky-slate & Discord-style UI styling
+ * @see P1.3 — Rounded dark fog-of-war visibility veil tokens
  */
 
 /**
@@ -330,6 +331,38 @@ export const COLORS = {
     hex: '#F59E0B',
     cssVar: '--color-led-amber',
     cssRef: 'var(--color-led-amber)',
+  },
+
+  /* ---- Private pod rounded dark fog-of-war tokens (P1.3) ---- */
+  privateFogCore: {
+    hex: '#0B0E17',
+    cssVar: '--color-private-fog-core',
+    cssRef: 'var(--color-private-fog-core)',
+  },
+  privateFogMid: {
+    hex: '#121826',
+    cssVar: '--color-private-fog-mid',
+    cssRef: 'var(--color-private-fog-mid)',
+  },
+  privateFogEdge: {
+    hex: '#1B202B',
+    cssVar: '--color-private-fog-edge',
+    cssRef: 'var(--color-private-fog-edge)',
+  },
+  privateFogMist: {
+    hex: '#1A2233',
+    cssVar: '--color-private-fog-mist',
+    cssRef: 'var(--color-private-fog-mist)',
+  },
+  privateFogGlowLocked: {
+    hex: '#EF4444',
+    cssVar: '--color-private-fog-glow-locked',
+    cssRef: 'var(--color-private-fog-glow-locked)',
+  },
+  privateFogGlowOpen: {
+    hex: '#22C55E',
+    cssVar: '--color-private-fog-glow-open',
+    cssRef: 'var(--color-private-fog-glow-open)',
   },
 } as const satisfies Record<string, ColorToken>;
 

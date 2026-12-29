@@ -9,6 +9,7 @@
  */
 
 import type {
+  ActivityStatus,
   AuditLogEntry,
   ChatChannel,
   ChatHistoryPage,
@@ -124,7 +125,8 @@ export class SocketClient {
     });
 
     socket.on('connect', () => {
-      const { localPosition } = useRoomStore.getState();
+      const { localPosition, localActivityStatus } = useRoomStore.getState();
+      useRoomStore.getState().setLocalJoinedAt(Date.now());
       const storedCreatorToken =
         typeof sessionStorage !== 'undefined'
           ? sessionStorage.getItem(`collab:creator:${roomId}`) ?? undefined
@@ -150,6 +152,9 @@ export class SocketClient {
               sessionStorage.setItem(`collab:creator:${roomId}`, ack.creatorToken);
             }
           }
+          if (localActivityStatus !== 'working') {
+            socket.emit('room:activity', { status: localActivityStatus });
+          }
         },
       );
       // Fetch recent channel history on connect/reconnect for late joiners.
@@ -169,6 +174,9 @@ export class SocketClient {
             x: member.transform.position.x,
             y: member.transform.position.y,
             seatId: member.seatId ?? null,
+            joinedAt: member.joinedAt,
+            ...(member.activityStatus ? { activityStatus: member.activityStatus } : {}),
+            ...(member.lastActiveAt !== undefined ? { lastActiveAt: member.lastActiveAt } : {}),
           })),
       );
       for (const removedId of removedIds) {
@@ -204,6 +212,9 @@ export class SocketClient {
           x: event.member.transform.position.x,
           y: event.member.transform.position.y,
           seatId: event.member.seatId ?? null,
+          joinedAt: event.member.joinedAt,
+          ...(event.member.activityStatus ? { activityStatus: event.member.activityStatus } : {}),
+          ...(event.member.lastActiveAt !== undefined ? { lastActiveAt: event.member.lastActiveAt } : {}),
         });
         if (!hadPacket) {
           spatialAudioEngine.setPeerPosition(
@@ -219,14 +230,34 @@ export class SocketClient {
       useRoomStore.getState().setPeerSeat(payload.userId, payload.seatId);
     });
 
+    socket.on(
+      'room:activity',
+      (payload: { userId: string; activityStatus: ActivityStatus; lastActiveAt: number }) => {
+        useRoomStore
+          .getState()
+          .setPeerActivity(payload.userId, payload.activityStatus, payload.lastActiveAt);
+      },
+    );
+
     socket.on('room:leave', (event: RoomLeaveEvent) => {
       spatialAudioEngine.removePeer(event.userId);
       useRoomStore.getState().removeRemotePeer(event.userId);
     });
 
-    // F1.2 Private room events
+    // F1.2 / P1.2 / P1.3 Private pod events & anti-peek ghost purge
     socket.on('private:state', (state: PrivateRoomState) => {
-      useRoomStore.getState().setPrivateRoomState(state);
+      const store = useRoomStore.getState();
+      store.setPrivateRoomState(state);
+      const isAuthorized = state.canEnter ?? (!state.isLocked || state.ownerId === store.identity);
+      if (state.isLocked && !isAuthorized && store.localZoneName !== state.zoneId) {
+        // Purge any cached peer sprites/coordinates previously seen inside this pod.
+        for (const [peerId, peerZone] of Object.entries(store.peerZones)) {
+          if (peerZone === state.zoneId) {
+            spatialAudioEngine.removePeer(peerId);
+          }
+        }
+        store.purgePeersInZone(state.zoneId);
+      }
     });
 
     socket.on(
@@ -382,6 +413,11 @@ export class SocketClient {
     this.socket.emit('room:seat', { seatId });
   }
 
+  sendActivityStatus(status: ActivityStatus): void {
+    if (!this.socket || !this.socket.connected) return;
+    this.socket.emit('room:activity', { status });
+  }
+
   sendChatMessage(
     body: string,
     opts?: {
@@ -455,6 +491,32 @@ export class SocketClient {
 
   claimPrivateRoom(zoneId: string): Promise<PrivateRoomActionAck> {
     return this.emitPrivateAction('private:claim', { zoneId });
+  }
+
+  setPodPasscode(
+    zoneId: string,
+    passcode: string,
+    keepOccupants = true,
+  ): Promise<PrivateRoomActionAck> {
+    return this.emitPrivateAction('private:set_passcode', { zoneId, passcode, keepOccupants });
+  }
+
+  removePodPasscode(zoneId: string, ejectOthers = false): Promise<PrivateRoomActionAck> {
+    return this.emitPrivateAction('private:remove_passcode', { zoneId, ejectOthers });
+  }
+
+  verifyPodPasscode(zoneId: string, passcode: string): Promise<PrivateRoomActionAck> {
+    return this.emitPrivateAction('private:verify_passcode', { zoneId, passcode });
+  }
+
+  updatePodSettings(payload: {
+    zoneId: string;
+    showNamesToOutsiders?: boolean;
+    allowBypassForOwnerOrInvite?: boolean;
+    allowKnocks?: boolean;
+    allowWalkIns?: boolean;
+  }): Promise<PrivateRoomActionAck> {
+    return this.emitPrivateAction('private:update_settings', payload);
   }
 
   unlockPrivateRoom(zoneId: string): Promise<PrivateRoomActionAck> {

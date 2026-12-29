@@ -77,6 +77,82 @@ export function getMemberHighestBadge(
   return best;
 }
 
+/**
+ * Computes full map-level hierarchy rank and all assigned roles for a member
+ * (P1.5 avatar profile card).
+ */
+export function getMemberHierarchyProfile(
+  snapshot: RoomAccessSnapshot | null,
+  userId: string,
+): {
+  readonly rankPosition: number;
+  readonly totalRanked: number;
+  readonly highestPriority: number;
+  readonly rankLabel: string;
+  readonly isCreator: boolean;
+  readonly roles: readonly (RoleDefinition & { readonly colorHex: HexColor })[];
+} {
+  if (!snapshot) {
+    return {
+      rankPosition: 1,
+      totalRanked: 1,
+      highestPriority: 0,
+      rankLabel: 'Member',
+      isCreator: false,
+      roles: [],
+    };
+  }
+
+  const isCreator = snapshot.creatorId === userId;
+  const member = snapshot.members[userId];
+  const assignedRoles: (RoleDefinition & { readonly colorHex: HexColor })[] = [];
+
+  if (isCreator) {
+    assignedRoles.push({
+      roleId: 'creator',
+      name: 'Creator',
+      badgeColorToken: 'avatarLocal',
+      permissions: [],
+      priority: 1000,
+      isSystem: true,
+      colorHex: resolveBadgeColorHex('avatarLocal'),
+    });
+  }
+
+  if (member) {
+    for (const roleId of member.roleIds) {
+      const role = snapshot.roles.find((r) => r.roleId === roleId);
+      if (role) {
+        assignedRoles.push({ ...role, colorHex: resolveBadgeColorHex(role.badgeColorToken) });
+      }
+    }
+  }
+
+  assignedRoles.sort((a, b) => b.priority - a.priority);
+  const highestPriority = isCreator
+    ? 1000
+    : (member?.highestPriority ?? assignedRoles[0]?.priority ?? 0);
+
+  const memberEntries = Object.values(snapshot.members);
+  const allPriorities = memberEntries
+    .map((m) => (snapshot.creatorId === m.userId ? 1000 : m.highestPriority))
+    .sort((a, b) => b - a);
+  const rankIdx = allPriorities.findIndex((p) => p <= highestPriority);
+  const rankPosition = rankIdx === -1 ? 1 : rankIdx + 1;
+  const rankLabel = isCreator
+    ? 'Creator'
+    : (assignedRoles[0]?.name ?? 'Member');
+
+  return {
+    rankPosition,
+    totalRanked: Math.max(1, memberEntries.length),
+    highestPriority,
+    rankLabel,
+    isCreator,
+    roles: assignedRoles,
+  };
+}
+
 export function useHasPermission(permission: Permission): boolean {
   const snapshot = useRoomStore((s) => s.accessSnapshot);
   const identity = useRoomStore((s) => s.identity);

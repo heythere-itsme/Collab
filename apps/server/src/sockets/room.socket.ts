@@ -11,6 +11,7 @@
  */
 
 import {
+  ActivityStatusSchema,
   ParticipantTransformSchema,
   RoomEventSchema,
   type RoomJoinEvent,
@@ -73,6 +74,10 @@ const EmojiPayloadSchema = z.object({
   emoji: z.string().min(1).max(8),
 });
 
+const ActivityPayloadSchema = z.object({
+  status: ActivityStatusSchema,
+});
+
 export interface RoomSocketOptions {
   readonly corsOrigins: readonly string[];
   readonly accessStore?: RoomAccessStore;
@@ -123,6 +128,8 @@ export function attachRoomSocketServer(
 
   // Mutual block relay references privateRoomRelay lazily via callback below.
   let privateRoomRelayRef: PrivateRoomRelay | null = null;
+  let emitSnapshotToSocketRef: (socket: Socket, roomId: string, viewerUserId: string) => void =
+    () => undefined;
   const blockRelay = createMutualBlockRelay(io, memberships, {
     onPairChanged: (roomId) => {
       privateRoomRelayRef?.syncIsolation(roomId);
@@ -136,6 +143,28 @@ export function attachRoomSocketServer(
     isMutuallyBlocked: (roomId, a, b) => blockRelay.isMutuallyBlocked(roomId, a, b),
     onAudit: (roomId, actorId, actorName, action, targetId, details) => {
       accessStore.appendAudit(roomId, actorId, actorName, action, targetId, details);
+    },
+    onAccessGranted: (roomId, userId) => {
+      const sid = userToSocket.get(makeUserKey(roomId, userId));
+      const targetSocket = sid ? io.sockets.sockets.get(sid) : undefined;
+      if (targetSocket) {
+        emitSnapshotToSocketRef(targetSocket, roomId, userId);
+      }
+    },
+    onVisibilityChanged: (roomId, zoneId, occupantIds) => {
+      // WHY (P1.3 anti-peek): When a pod locks or updates visibility, push a
+      // filtered snapshot to unauthorized outsiders so cached interior sprites
+      // and coordinates are purged immediately (zero frozen ghosts under fog).
+      const occSet = new Set(occupantIds);
+      for (const [sid, candidate] of memberships) {
+        if (candidate.roomId !== roomId) continue;
+        if (occSet.has(candidate.userId)) continue;
+        if (privateRoomRelayRef?.isAuthorizedForZone(roomId, zoneId, candidate.userId)) continue;
+        const targetSocket = io.sockets.sockets.get(sid);
+        if (targetSocket) {
+          emitSnapshotToSocketRef(targetSocket, roomId, candidate.userId);
+        }
+      }
     },
   });
   privateRoomRelayRef = privateRoomRelay;
@@ -188,7 +217,7 @@ export function attachRoomSocketServer(
       ? Array.from(roomMembers.values()).filter((member) => {
           if (member.userId === viewerUserId) return true;
           const privateZone = privateRoomRelay.getPrivateZoneOfUser(roomId, member.userId);
-          if (!privateZone) return true;
+          if (!privateZone || !privateRoomRelay.isZoneLocked(roomId, privateZone)) return true;
           return privateRoomRelay.isAuthorizedForZone(roomId, privateZone, viewerUserId);
         })
       : [];
@@ -202,6 +231,7 @@ export function attachRoomSocketServer(
     socket.emit('room:snapshot', snapshotEvent);
     socket.emit('room:event', snapshotEvent);
   };
+  emitSnapshotToSocketRef = emitSnapshotToSocket;
 
   const removeMembershipBySocketId = (
     socketId: string,
@@ -345,6 +375,8 @@ export function attachRoomSocketServer(
           },
           seatId: existingMember?.seatId ?? null,
           joinedAt: existingMember?.joinedAt ?? timestamp,
+          activityStatus: existingMember?.activityStatus ?? 'working',
+          lastActiveAt: existingMember?.lastActiveAt ?? timestamp,
         };
 
         roomMembers.set(userId, member);
@@ -374,8 +406,20 @@ export function attachRoomSocketServer(
             member,
             timestamp,
           };
-          socket.to(roomId).emit('room:join', joinEvent);
-          socket.to(roomId).emit('room:event', joinEvent);
+          const joinZone = privateRoomRelay.getPrivateZoneOfUser(roomId, userId);
+          const isHiddenJoin = Boolean(joinZone && privateRoomRelay.isZoneLocked(roomId, joinZone));
+          for (const [candidateSocketId, candidate] of memberships) {
+            if (candidate.roomId !== roomId || candidateSocketId === socket.id) continue;
+            if (
+              isHiddenJoin &&
+              joinZone &&
+              !privateRoomRelay.isAuthorizedForZone(roomId, joinZone, candidate.userId)
+            ) {
+              continue;
+            }
+            io.to(candidateSocketId).emit('room:join', joinEvent);
+            io.to(candidateSocketId).emit('room:event', joinEvent);
+          }
         }
 
         ack?.({
@@ -403,22 +447,79 @@ export function attachRoomSocketServer(
         ...member,
         seatId: parsed.data.seatId,
       });
-      io.to(membership.roomId).emit('room:seat', {
-        userId: membership.userId,
-        seatId: parsed.data.seatId,
+      const privateZone = privateRoomRelay.getPrivateZoneOfUser(membership.roomId, membership.userId);
+      const locked = Boolean(privateZone && privateRoomRelay.isZoneLocked(membership.roomId, privateZone));
+      for (const [candidateSocketId, candidate] of memberships) {
+        if (candidate.roomId !== membership.roomId) continue;
+        // WHY (P1.3 anti-peek): Suppress sitting/standing state updates inside locked pods.
+        if (
+          locked &&
+          privateZone &&
+          candidate.userId !== membership.userId &&
+          !privateRoomRelay.isAuthorizedForZone(membership.roomId, privateZone, candidate.userId)
+        ) {
+          continue;
+        }
+        io.to(candidateSocketId).emit('room:seat', {
+          userId: membership.userId,
+          seatId: parsed.data.seatId,
+        });
+      }
+    });
+
+    // P1.5: Broadcast validated activity status (working/idle/afk/dnd) with anti-peek filtering.
+    socket.on('room:activity', (rawPayload: unknown) => {
+      const membership = memberships.get(socket.id);
+      const parsed = ActivityPayloadSchema.safeParse(rawPayload);
+      if (!membership || !parsed.success) return;
+      const member = rooms.get(membership.roomId)?.get(membership.userId);
+      if (!member) return;
+      const ts = now();
+      rooms.get(membership.roomId)?.set(membership.userId, {
+        ...member,
+        activityStatus: parsed.data.status,
+        lastActiveAt: ts,
       });
+      const privateZone = privateRoomRelay.getPrivateZoneOfUser(membership.roomId, membership.userId);
+      const locked = Boolean(privateZone && privateRoomRelay.isZoneLocked(membership.roomId, privateZone));
+      for (const [candidateSocketId, candidate] of memberships) {
+        if (candidate.roomId !== membership.roomId) continue;
+        if (
+          locked &&
+          privateZone &&
+          candidate.userId !== membership.userId &&
+          !privateRoomRelay.isAuthorizedForZone(membership.roomId, privateZone, candidate.userId)
+        ) {
+          continue;
+        }
+        io.to(candidateSocketId).emit('room:activity', {
+          userId: membership.userId,
+          activityStatus: parsed.data.status,
+          lastActiveAt: ts,
+        });
+      }
     });
 
     socket.on('room:emoji', (rawPayload: unknown) => {
       const membership = memberships.get(socket.id);
       const parsed = EmojiPayloadSchema.safeParse(rawPayload);
       if (!membership || !parsed.success) return;
-      // R1.5: Suppress floating emoji reactions between mutually blocked peers.
+      const privateZone = privateRoomRelay.getPrivateZoneOfUser(membership.roomId, membership.userId);
+      const locked = Boolean(privateZone && privateRoomRelay.isZoneLocked(membership.roomId, privateZone));
+      // R1.5 + P1.3: Suppress floating emoji reactions for mutually blocked peers & locked pod outsiders.
       for (const [candidateSocketId, candidate] of memberships) {
         if (candidate.roomId !== membership.roomId) continue;
         if (
           candidate.userId !== membership.userId &&
           blockRelay.isMutuallyBlocked(membership.roomId, membership.userId, candidate.userId)
+        ) {
+          continue;
+        }
+        if (
+          locked &&
+          privateZone &&
+          candidate.userId !== membership.userId &&
+          !privateRoomRelay.isAuthorizedForZone(membership.roomId, privateZone, candidate.userId)
         ) {
           continue;
         }
@@ -481,22 +582,63 @@ export function attachRoomSocketServer(
         }
 
         const safeMove: RoomMoveEvent = { ...moveEvent, transform: resolvedTransform };
-        const senderPrivateZone = privateRoomRelay.getPrivateZoneOfUser(
+        const senderPrivateZone = enforced.currentZoneId ?? privateRoomRelay.getPrivateZoneOfUser(
           membership.roomId,
           membership.userId,
         );
+        const prevPrivateZone = enforced.previousZoneId ?? null;
+        const senderLocked = Boolean(
+          senderPrivateZone && privateRoomRelay.isZoneLocked(membership.roomId, senderPrivateZone),
+        );
+        const prevLocked = Boolean(
+          prevPrivateZone && privateRoomRelay.isZoneLocked(membership.roomId, prevPrivateZone),
+        );
         for (const [candidateSocketId, candidate] of memberships) {
           if (candidate.roomId !== membership.roomId || candidateSocketId === socket.id) continue;
-          if (
-            senderPrivateZone &&
-            !privateRoomRelay.isAuthorizedForZone(
+          const canSeeNow =
+            !senderLocked ||
+            !senderPrivateZone ||
+            privateRoomRelay.isAuthorizedForZone(
               membership.roomId,
               senderPrivateZone,
               candidate.userId,
-            )
-          ) {
+            );
+          const couldSeeBefore =
+            !prevLocked ||
+            !prevPrivateZone ||
+            privateRoomRelay.isAuthorizedForZone(
+              membership.roomId,
+              prevPrivateZone,
+              candidate.userId,
+            );
+
+          if (!canSeeNow) {
+            // WHY (P1.3 anti-peek): Stepping into a locked pod sends `room:leave`
+            // so outsiders purge the last doorway coordinate (no frozen ghost).
+            if (couldSeeBefore && prevPrivateZone !== senderPrivateZone) {
+              const leaveEvent: RoomLeaveEvent = {
+                type: 'room:leave',
+                roomId: membership.roomId,
+                userId: membership.userId,
+                timestamp: now(),
+              };
+              io.to(candidateSocketId).emit('room:leave', leaveEvent);
+              io.to(candidateSocketId).emit('room:event', leaveEvent);
+            }
             continue;
           }
+
+          if (!couldSeeBefore && member) {
+            const rejoinEvent: RoomJoinEvent = {
+              type: 'room:join',
+              roomId: membership.roomId,
+              member: { ...member, transform: resolvedTransform },
+              timestamp: now(),
+            };
+            io.to(candidateSocketId).emit('room:join', rejoinEvent);
+            io.to(candidateSocketId).emit('room:event', rejoinEvent);
+          }
+
           io.to(candidateSocketId).emit('room:event', safeMove);
         }
       } else if (event.type === 'room:chat') {

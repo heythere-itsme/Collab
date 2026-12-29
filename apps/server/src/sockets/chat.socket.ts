@@ -14,6 +14,7 @@
 
 import {
   ChatChannelSchema,
+  normalizeZoneId,
   type ChatChannel,
   type ChatHistoryPage,
   type ChatMessage,
@@ -268,9 +269,10 @@ export function loadFloorplanPrivateZones(customPath?: string): readonly ServerP
       continue;
     }
 
-    const name =
+    const rawName =
       (typeof getProp('zoneId') === 'string' ? (getProp('zoneId') as string) : obj.name)?.trim();
-    if (!name) continue;
+    if (!rawName) continue;
+    const name = normalizeZoneId(rawName);
 
     if (Array.isArray(obj.polygon) && obj.polygon.length >= 3) {
       const originX = obj.x;

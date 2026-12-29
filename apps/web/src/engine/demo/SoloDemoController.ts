@@ -9,6 +9,7 @@
  * @see Step 4.3 — Architecture docs, milestone tag guide, and offline solo demo mode
  */
 
+import type { ActivityStatus } from '@collab/shared';
 import { PHYSICS_CONFIG } from '../../config/physics.config';
 import { useRoomStore } from '../../store/useRoomStore';
 import {
@@ -27,6 +28,9 @@ import {
 import { isLineOfSightOccluded } from '../physics/RaycastOcclusion';
 import type { WorldPoint2D, WorldRect } from '../physics/TiledMapParser';
 import { ZoneManager } from '../physics/ZoneManager';
+
+/** Default demo passcode locking Private Pod 1 while Sora (AI) is inside (offline Solo Demo). */
+export const DEMO_POD_PASSCODE = '1234';
 
 /** Tick interval for AI bot patrol movement and occlusion updates (unit: milliseconds; 20Hz = 50ms). */
 const DEMO_TICK_MS = 1000 / PHYSICS_CONFIG.tickRateHz;
@@ -51,6 +55,8 @@ interface DemoBotConfig {
   readonly radiusY: number;
   readonly speedRadPerSec: number;
   readonly initialPhase: number;
+  readonly activityStatus: ActivityStatus;
+  readonly joinedAgoMs: number;
 }
 
 interface ActiveDemoBot {
@@ -79,6 +85,8 @@ const DEMO_BOT_CONFIGS: readonly DemoBotConfig[] = [
     radiusY: 45,
     speedRadPerSec: 0.75,
     initialPhase: 0,
+    activityStatus: 'working',
+    joinedAgoMs: 18 * 60_000,
   },
   {
     userId: 'demo-bot-pillar',
@@ -91,18 +99,22 @@ const DEMO_BOT_CONFIGS: readonly DemoBotConfig[] = [
     radiusY: 14,
     speedRadPerSec: -0.6,
     initialPhase: 1.4,
+    activityStatus: 'idle',
+    joinedAgoMs: 42 * 60_000,
   },
   {
     userId: 'demo-bot-booth',
     displayName: 'Sora (AI)',
     kind: 'buffer',
-    baseFreqHz: 392.0, // G4 filtered pulsing buffer inside Private Vault A
-    centerX: 256,
-    centerY: 280,
-    radiusX: 70,
-    radiusY: 50,
+    baseFreqHz: 392.0, // G4 filtered pulsing buffer inside Private Pod 1
+    centerX: 192,
+    centerY: 176,
+    radiusX: 60,
+    radiusY: 16,
     speedRadPerSec: 0.9,
     initialPhase: 2.6,
+    activityStatus: 'dnd',
+    joinedAgoMs: 7 * 60_000,
   },
 ] as const;
 
@@ -168,6 +180,7 @@ export class SoloDemoController {
   private walls: readonly WorldRect[] = [];
   private listenerPos: WorldPoint2D = { x: 640, y: 400 };
   private bots: ActiveDemoBot[] = [];
+  private readonly botVolumes = new Map<string, number>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: SoloDemoOptions = {}) {
@@ -219,9 +232,65 @@ export class SoloDemoController {
     this.active = true;
     store.setRoomName('solo-demo');
     store.setDemoMode(true);
+    store.setLocalJoinedAt(this.now());
     store.setMuted(true);
     store.setListenOnly(false);
     store.setConnectionStatus('connected', null);
+    // Seed realistic map hierarchy roles so clicking any AI bot avatar shows full profile details.
+    store.setAccessSnapshot({
+      roomId: 'solo-demo',
+      creatorId: 'demo-bot-open',
+      roles: [
+        { roleId: 'role-mod', name: 'Host', badgeColorToken: 'avatarLocal', permissions: [], priority: 900 },
+        { roleId: 'role-eng', name: 'Engineer', badgeColorToken: 'zoneHighlight', permissions: [], priority: 500 },
+        { roleId: 'role-design', name: 'Designer', badgeColorToken: 'avatarRemote', permissions: [], priority: 400 },
+        { roleId: 'role-member', name: 'Member', badgeColorToken: 'uiTextMuted', permissions: [], priority: 100 },
+      ],
+      members: {
+        'demo-bot-open': {
+          userId: 'demo-bot-open',
+          roleIds: ['role-mod', 'role-design'],
+          allowOverrides: [],
+          denyOverrides: [],
+          effectivePermissions: [],
+          highestPriority: 900,
+          isCreator: true,
+          customTags: ['Host'],
+          statusTag: 'Leading',
+        },
+        'demo-bot-pillar': {
+          userId: 'demo-bot-pillar',
+          roleIds: ['role-eng'],
+          allowOverrides: [],
+          denyOverrides: [],
+          effectivePermissions: [],
+          highestPriority: 500,
+          isCreator: false,
+          customTags: ['Backend'],
+          statusTag: 'Coffee',
+        },
+        'demo-bot-booth': {
+          userId: 'demo-bot-booth',
+          roleIds: ['role-design'],
+          allowOverrides: [],
+          denyOverrides: [],
+          effectivePermissions: [],
+          highestPriority: 400,
+          isCreator: false,
+          statusTag: 'Focus',
+        },
+        [store.identity]: {
+          userId: store.identity,
+          roleIds: ['role-member'],
+          allowOverrides: [],
+          denyOverrides: [],
+          effectivePermissions: [],
+          highestPriority: 100,
+          isCreator: false,
+        },
+      },
+      serverMuted: {},
+    });
     store.appendChatMessage({
       id: `demo-welcome-${this.now()}`,
       roomId: 'solo-demo',
@@ -231,8 +300,29 @@ export class SoloDemoController {
       channel: 'proximity',
       tags: [],
       mentions: [],
-      body: 'Offline Solo Demo active! Walk toward Marcus (behind the south wall) for occlusion muffling or enter Private Vault A to isolate Sora.',
+      body: 'Offline Solo Demo active! Walk toward Marcus (behind the reception desk) for occlusion muffling, or walk to Private Pod 1 (occupied by Sora — enter demo code 1234 to unlock).',
       sentAt: this.now(),
+    });
+
+    // Close Private Pod 1 by default in Solo Demo so users can test the shutter door & passcode gate offline.
+    store.setPrivateRoomState({
+      zoneId: 'private-pod-1',
+      ownerId: 'demo-bot-booth',
+      isLocked: true,
+      accessMode: 'code_locked',
+      hasPasscode: true,
+      lockGeneration: 1,
+      showNamesToOutsiders: false,
+      allowBypassForOwnerOrInvite: false,
+      allowKnocks: true,
+      allowWalkIns: false,
+      occupantCount: 1,
+      occupants: [],
+      invitedUserIds: [],
+      pendingKnocks: [],
+      hasPendingKnocks: false,
+      hasActiveGrant: false,
+      canEnter: false,
     });
 
     this.bots = DEMO_BOT_CONFIGS.map((config) => this.createBot(context, config));
@@ -273,6 +363,36 @@ export class SoloDemoController {
   }
 
   /**
+   * Adjusts an individual AI bot's output gain (`0..2`) so the profile card's
+   * Mute/Unmute button genuinely silences demo bot voices offline.
+   */
+  setBotVolume(userId: string, volume: number): void {
+    this.botVolumes.set(userId, Math.min(2, Math.max(0, volume)));
+    this.updateBotAudioStates();
+  }
+
+  /**
+   * Offline passcode check for Solo Demo so the sliding shutter door and
+   * `PasscodeGateDialog` can be tested with zero backend running.
+   */
+  verifyDemoPodPasscode(zoneId: string, candidate: string): { readonly ok: boolean; readonly error?: string } {
+    const trimmed = candidate.trim();
+    if (zoneId === 'private-pod-1' && trimmed === DEMO_POD_PASSCODE) {
+      const store = useRoomStore.getState();
+      const existing = store.privateRooms[zoneId];
+      if (existing) {
+        store.setPrivateRoomState({
+          ...existing,
+          hasActiveGrant: true,
+          canEnter: true,
+        });
+      }
+      return { ok: true };
+    }
+    return { ok: false, error: `Incorrect access code (Solo Demo hint: ${DEMO_POD_PASSCODE}).` };
+  }
+
+  /**
    * Stops every bot oscillator/buffer, clears the patrol timer, disconnects all
    * Web Audio nodes, closes the demo `AudioContext`, and resets store state.
    */
@@ -300,6 +420,7 @@ export class SoloDemoController {
       bot.gainNode.disconnect();
     }
     this.bots = [];
+    this.botVolumes.clear();
     this.zoneManager?.clear();
     this.zoneManager = null;
     this.walls = [];
@@ -368,6 +489,9 @@ export class SoloDemoController {
       displayName: config.displayName,
       x: initX,
       y: initY,
+      joinedAt: this.now() - config.joinedAgoMs,
+      activityStatus: config.activityStatus,
+      lastActiveAt: this.now(),
       lastSeq: 0,
       lastTs: this.now(),
     });
@@ -426,7 +550,7 @@ export class SoloDemoController {
       const distanceGain = dist <= PHYSICS_CONFIG.maxDistance ? 1 : 0;
       const zoneGain = this.zoneManager ? this.zoneManager.getIsolationGain(listenerZone, botZone) : 1;
 
-      let targetGain = distanceGain * zoneGain;
+      let targetGain = distanceGain * zoneGain * (this.botVolumes.get(bot.config.userId) ?? 1);
       if (targetGain > 0 && this.walls.length > 0) {
         const occluded = isLineOfSightOccluded(this.listenerPos, botPos, this.walls);
         if (occluded !== bot.occluded) {

@@ -1,22 +1,26 @@
 /**
  * @fileoverview Parser for Tiled JSON v1.10+ map exports extracting `floor`,
- * `walls`, `doors`, `private_zones`/`zones` (typed with `zoneId`, `label`,
- * `kind`, `capacity`, `doorCollider`, and `themeKey`), and `interactables`
+ * `walls`, `doors`, `gate_triggers` (P1.1/P1.2), `private_zones`/`zones`
+ * (typed with `zoneId`, `label`, `kind`, `capacity`, `doorCollider`,
+ * `gateTrigger`, and `themeKey`), `billboard_slots`, and `interactables`
  * layers into normalized world-space geometry. Offsets Tiled polygon vertices
- * by each object's `(x, y)` origin.
+ * by each object's `(x, y)` origin and maps legacy vault IDs via `normalizeZoneId`.
  * @module @collab/web/engine/physics/TiledMapParser
  * @see Step 2.2 — Tiled JSON parser, AABB wall-sliding collisions, and private zones
  * @see F1.1 — Expanded 80x56 multi-room map topology & zone metadata
+ * @see P1.1 — Compact 2x2 private pod cluster & gate proximity trigger metadata
  */
 
-import type {
-  BillboardSlot,
-  BillboardSurface,
-  DoorCollider,
-  FacingDirection,
-  InteractableSeat,
-  InteractableSeatKind,
-  ZoneKind,
+import {
+  normalizeZoneId,
+  type BillboardSlot,
+  type BillboardSurface,
+  type DoorCollider,
+  type FacingDirection,
+  type GateTrigger,
+  type InteractableSeat,
+  type InteractableSeatKind,
+  type ZoneKind,
 } from '@collab/shared';
 
 /** 2D world-space coordinate point (unit: pixels). */
@@ -46,6 +50,7 @@ export interface PrivateZone {
   readonly capacity: number;
   readonly themeKey: string;
   readonly doorCollider?: DoorCollider | undefined;
+  readonly gateTrigger?: GateTrigger | undefined;
   readonly polygon: readonly WorldPoint2D[];
   readonly bounds: WorldRect;
 }
@@ -59,6 +64,7 @@ export interface ParsedFloorplan {
   readonly floors: readonly WorldRect[];
   readonly walls: readonly WorldRect[];
   readonly doors: readonly DoorCollider[];
+  readonly gateTriggers?: readonly GateTrigger[] | undefined;
   readonly privateZones: readonly PrivateZone[];
   readonly interactables: readonly InteractableSeat[];
   readonly billboardSlots: readonly BillboardSlot[];
@@ -240,20 +246,26 @@ function parseZoneKind(raw: string | undefined): ZoneKind {
 function parsePrivateZone(
   obj: TiledObject,
   doorByName: ReadonlyMap<string, DoorCollider>,
+  triggerByName: ReadonlyMap<string, GateTrigger>,
+  triggerByZoneId: ReadonlyMap<string, GateTrigger>,
 ): PrivateZone {
   if (!isFiniteNumber(obj.x) || !isFiniteNumber(obj.y)) {
     throw new Error(`Invalid origin on Tiled private zone id=${String(obj.id)}.`);
   }
 
-  const zoneId =
+  const rawZoneId =
     getStringProperty(obj.properties, 'zoneId') ??
     (obj.name && obj.name.trim().length > 0 ? obj.name.trim() : `zone_${obj.id}`);
+  const zoneId = normalizeZoneId(rawZoneId);
   const label = getStringProperty(obj.properties, 'label') ?? zoneId;
   const kind = parseZoneKind(getStringProperty(obj.properties, 'kind') ?? obj.type);
   const capacity = getPositiveIntProperty(obj.properties, 'capacity', 16);
   const themeKey = getStringProperty(obj.properties, 'themeKey') ?? 'zoneHighlight';
   const doorName = getStringProperty(obj.properties, 'doorCollider');
   const doorCollider = doorName ? doorByName.get(doorName) : undefined;
+  const triggerName = getStringProperty(obj.properties, 'gateTrigger');
+  const gateTrigger =
+    (triggerName ? triggerByName.get(triggerName) : undefined) ?? triggerByZoneId.get(zoneId);
 
   let polygon: WorldPoint2D[];
   if (Array.isArray(obj.polygon) && obj.polygon.length >= 3) {
@@ -290,8 +302,24 @@ function parsePrivateZone(
     capacity,
     themeKey,
     ...(doorCollider ? { doorCollider } : {}),
+    ...(gateTrigger ? { gateTrigger } : {}),
     polygon,
     bounds: computePolygonBounds(obj.id, zoneId, polygon),
+  };
+}
+
+function parseGateTrigger(obj: TiledObject): GateTrigger | null {
+  const rect = parseRectObject(obj, 'trigger');
+  const rawZoneId = getStringProperty(obj.properties, 'zoneId') ?? rect.name;
+  const zoneId = normalizeZoneId(rawZoneId);
+  return {
+    id: rect.id,
+    name: rect.name,
+    zoneId,
+    x: rect.x,
+    y: rect.y,
+    width: rect.width,
+    height: rect.height,
   };
 }
 
@@ -367,8 +395,18 @@ export function parseTiledMap(raw: unknown): ParsedFloorplan {
     doorByName.set(door.name, door);
   }
 
+  const gateTriggers: GateTrigger[] = getObjectLayer(map, ['gate_triggers', 'gateTrigger'])
+    .map(parseGateTrigger)
+    .filter((trigger): trigger is GateTrigger => trigger !== null);
+  const triggerByName = new Map<string, GateTrigger>();
+  const triggerByZoneId = new Map<string, GateTrigger>();
+  for (const trigger of gateTriggers) {
+    triggerByName.set(trigger.name, trigger);
+    triggerByZoneId.set(trigger.zoneId, trigger);
+  }
+
   const privateZones = getObjectLayer(map, ['private_zones', 'zones']).map((obj) =>
-    parsePrivateZone(obj, doorByName),
+    parsePrivateZone(obj, doorByName, triggerByName, triggerByZoneId),
   );
   const interactables = getObjectLayer(map, ['interactables'])
     .map(parseInteractableSeat)
@@ -392,6 +430,7 @@ export function parseTiledMap(raw: unknown): ParsedFloorplan {
     floors,
     walls,
     doors,
+    gateTriggers,
     privateZones,
     interactables,
     billboardSlots,

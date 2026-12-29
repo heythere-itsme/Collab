@@ -10,6 +10,7 @@
 import {
   CreateInviteLinkRequestSchema,
   CreateInviteLinkResponseSchema,
+  normalizeZoneId,
   ValidateInviteResponseSchema,
 } from '@collab/shared';
 import type { FastifyPluginAsync } from 'fastify';
@@ -132,7 +133,7 @@ export function createInviteStore(
     if (expectedRoom && record.roomName !== expectedRoom) {
       return { ok: false, reason: 'Invite does not match this room.' };
     }
-    if (expectedZone && record.zoneId !== expectedZone) {
+    if (expectedZone && normalizeZoneId(record.zoneId) !== normalizeZoneId(expectedZone)) {
       return { ok: false, reason: 'Invite does not match this private zone.' };
     }
 

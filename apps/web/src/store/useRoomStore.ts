@@ -9,6 +9,7 @@
  */
 
 import type {
+  ActivityStatus,
   AuditLogEntry,
   BillboardSlot,
   ChatChannel,
@@ -63,6 +64,9 @@ export interface RemotePeerState {
   readonly x: number;
   readonly y: number;
   readonly seatId?: string | null;
+  readonly joinedAt?: number;
+  readonly activityStatus?: ActivityStatus;
+  readonly lastActiveAt?: number;
   readonly lastSeq: number;
   readonly lastTs: number;
 }
@@ -108,6 +112,9 @@ export interface RoomStoreState {
   localPosition: { readonly x: number; readonly y: number };
   localZoneName: string | null;
   localZoneLabel: string | null;
+  localJoinedAt: number;
+  localActivityStatus: ActivityStatus;
+  localActivityManual: boolean;
   seatedSeatId: string | null;
   peerZones: Record<string, string | null>;
   selectedMicId: string;
@@ -122,9 +129,10 @@ export interface RoomStoreState {
   floorplan: ParsedFloorplan | null;
   emojiBursts: readonly EmojiBurstItem[];
 
-  // F1.2 Private rooms
+  // F1.2 / P1.2 Private pods
   privateRooms: Record<string, PrivateRoomState>;
   privateRoomNotice: string | null;
+  activePasscodeZoneId: string | null;
 
   // F1.3 Chat hub
   chatChannel: ChatChannel;
@@ -189,6 +197,9 @@ export interface RoomStoreState {
   setDemoMode: (isDemoMode: boolean) => void;
   setLocalPosition: (x: number, y: number) => void;
   setLocalZone: (zoneName: string | null, zoneLabel: string | null) => void;
+  setLocalJoinedAt: (joinedAt: number) => void;
+  setLocalActivityStatus: (status: ActivityStatus, manual?: boolean) => void;
+  setPeerActivity: (userId: string, activityStatus: ActivityStatus, lastActiveAt?: number) => void;
   setSeatedSeatId: (seatId: string | null) => void;
   setPeerZone: (peerId: string, zoneName: string | null) => void;
   setSelectedMicId: (deviceId: string) => void;
@@ -206,6 +217,8 @@ export interface RoomStoreState {
 
   setPrivateRoomState: (state: PrivateRoomState) => void;
   setPrivateRoomNotice: (notice: string | null) => void;
+  setActivePasscodeZoneId: (zoneId: string | null) => void;
+  purgePeersInZone: (zoneId: string) => void;
 
   setChatChannel: (channel: ChatChannel) => void;
   setChatDrawerOpen: (open: boolean) => void;
@@ -284,6 +297,9 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   localPosition: { x: 1280, y: 896 },
   localZoneName: null,
   localZoneLabel: null,
+  localJoinedAt: Date.now(),
+  localActivityStatus: 'working',
+  localActivityManual: false,
   seatedSeatId: null,
   peerZones: {},
   selectedMicId: '',
@@ -300,6 +316,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
 
   privateRooms: {},
   privateRoomNotice: null,
+  activePasscodeZoneId: null,
 
   chatChannel: 'global',
   chatDrawerOpen: false,
@@ -355,6 +372,24 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
   setDemoMode: (isDemoMode) => set({ isDemoMode }),
   setLocalPosition: (x, y) => set({ localPosition: { x, y } }),
   setLocalZone: (localZoneName, localZoneLabel) => set({ localZoneName, localZoneLabel }),
+  setLocalJoinedAt: (localJoinedAt) => set({ localJoinedAt }),
+  setLocalActivityStatus: (localActivityStatus, manual = false) =>
+    set({ localActivityStatus, localActivityManual: manual }),
+  setPeerActivity: (userId, activityStatus, lastActiveAt) =>
+    set((state) => {
+      const existing = state.remotePeers[userId];
+      if (!existing) return state;
+      return {
+        remotePeers: {
+          ...state.remotePeers,
+          [userId]: {
+            ...existing,
+            activityStatus,
+            ...(lastActiveAt !== undefined ? { lastActiveAt } : {}),
+          },
+        },
+      };
+    }),
   setSeatedSeatId: (seatedSeatId) => set({ seatedSeatId }),
   setPeerZone: (peerId, zoneName) =>
     set((state) => {
@@ -409,6 +444,34 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
       },
     })),
   setPrivateRoomNotice: (privateRoomNotice) => set({ privateRoomNotice }),
+  setActivePasscodeZoneId: (activePasscodeZoneId) => set({ activePasscodeZoneId }),
+  purgePeersInZone: (zoneId) =>
+    set((state) => {
+      // WHY (P1.3 anti-peek): Immediately wipe local cached interior peer
+      // sprites/coordinates for a locked pod when leaving or losing access so
+      // frozen ghost avatars never linger beneath the dark fog.
+      const nextPeers = { ...state.remotePeers };
+      const nextZones = { ...state.peerZones };
+      const nextShares = { ...state.remoteScreenShares };
+      const nextCameras = { ...state.cameraTracks };
+      let changed = false;
+      for (const [peerId, peerZone] of Object.entries(state.peerZones)) {
+        if (peerZone === zoneId) {
+          delete nextPeers[peerId];
+          delete nextZones[peerId];
+          delete nextShares[peerId];
+          delete nextCameras[peerId];
+          changed = true;
+        }
+      }
+      if (!changed) return state;
+      return {
+        remotePeers: nextPeers,
+        peerZones: nextZones,
+        remoteScreenShares: nextShares,
+        cameraTracks: nextCameras,
+      };
+    }),
 
   setChatChannel: (chatChannel) =>
     set((state) => {
@@ -570,6 +633,9 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
             x: existing ? existing.x : peer.x,
             y: existing ? existing.y : peer.y,
             seatId: existing?.seatId ?? peer.seatId ?? null,
+            joinedAt: peer.joinedAt ?? existing?.joinedAt ?? Date.now(),
+            activityStatus: peer.activityStatus ?? existing?.activityStatus ?? 'working',
+            lastActiveAt: peer.lastActiveAt ?? existing?.lastActiveAt ?? Date.now(),
             lastSeq: existing ? existing.lastSeq : (peer.lastSeq ?? -1),
             lastTs: existing ? existing.lastTs : (peer.lastTs ?? Date.now()),
           },
@@ -596,6 +662,9 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
         x: existing && existing.lastSeq >= 0 ? existing.x : peer.x,
         y: existing && existing.lastSeq >= 0 ? existing.y : peer.y,
         seatId: existing?.seatId ?? peer.seatId ?? null,
+        joinedAt: peer.joinedAt ?? existing?.joinedAt ?? Date.now(),
+        activityStatus: peer.activityStatus ?? existing?.activityStatus ?? 'working',
+        lastActiveAt: peer.lastActiveAt ?? existing?.lastActiveAt ?? Date.now(),
         lastSeq: existing ? existing.lastSeq : (peer.lastSeq ?? -1),
         lastTs: existing ? existing.lastTs : (peer.lastTs ?? Date.now()),
       };
@@ -640,6 +709,7 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
       remotePeers: {
         ...state.remotePeers,
         [userId]: {
+          ...(existing ?? {}),
           userId,
           displayName: existing?.displayName ?? userId,
           x,
@@ -730,8 +800,11 @@ export const useRoomStore = create<RoomStoreState>((set, get) => ({
       isDemoMode: false,
       error: null,
       seatedSeatId: null,
+      localActivityStatus: 'working',
+      localActivityManual: false,
       privateRooms: {},
       privateRoomNotice: null,
+      activePasscodeZoneId: null,
       isScreenSharing: false,
       screenShareNotice: null,
       remoteScreenShares: {},
