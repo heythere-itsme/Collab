@@ -156,7 +156,6 @@ export type {
 export type {
   Database,
   Json,
-  PublicSchema,
   Tables,
   TablesInsert,
   TablesUpdate,

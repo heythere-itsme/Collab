@@ -24,6 +24,7 @@
   "devDependencies": {
     "@livekit/rtc-node": "^1.2.4",
     "socket.io-client": "^4.8.0",
+    "supabase": "^3.8.0",
     "turbo": "^2.5.0",
     "typescript": "^5.8.0"
   }

@@ -191,7 +191,7 @@ export function createSupabaseUserRepository(
       if (patch.status !== undefined) updatePayload.status = patch.status;
       if (patch.status_note !== undefined) updatePayload.status_note = patch.status_note;
       if (patch.avatar_appearance !== undefined) {
-        updatePayload.avatar_appearance = patch.avatar_appearance as unknown as Json;
+        updatePayload.avatar_appearance = patch.avatar_appearance as unknown as NonNullable<Json>;
       }
       if (patch.avatar_photo_url !== undefined) {
         updatePayload.avatar_photo_url = patch.avatar_photo_url;
