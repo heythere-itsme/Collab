@@ -145,6 +145,7 @@ export class StageManager {
   private zoneManager: ZoneManager | null = null;
   private floorplan: ParsedFloorplan | null = null;
   private lockedDoorNames = new Set<string>();
+  private readonly doorCloseProgress = new Map<string, number>();
   private seatedSeatId: string | null = null;
   private cameraZoom: ZoomStep = 1;
   private isVideoCallActive = false;
@@ -207,8 +208,19 @@ export class StageManager {
       const deltaX = dir.x * speed * dt;
       const deltaY = dir.y * speed * dt;
 
+      let blockedDoor: WorldRect | null = null;
       const resolved = this.collisionSystem
-        ? this.collisionSystem.resolveMove(this.avatarX, this.avatarY, deltaX, deltaY, radius)
+        ? (() => {
+            const step = this.collisionSystem.resolveMoveWithDetails(
+              this.avatarX,
+              this.avatarY,
+              deltaX,
+              deltaY,
+              radius,
+            );
+            blockedDoor = step.blockedDoor;
+            return step.position;
+          })()
         : {
             x: Math.min(Math.max(this.avatarX + deltaX, radius), Math.max(radius, this.worldWidthPx - radius)),
             y: Math.min(Math.max(this.avatarY + deltaY, radius), Math.max(radius, this.worldHeightPx - radius)),
@@ -220,6 +232,24 @@ export class StageManager {
         this.localAvatar.setTargetPosition(this.avatarX, this.avatarY);
         this.debugRadiusGraphics?.position.set(this.avatarX, this.avatarY);
         this.onPositionChange?.(this.avatarX, this.avatarY);
+      }
+
+      // Immediate 0ms prompt if user walks right into a closed pod shutter door.
+      if (blockedDoor && this.floorplan) {
+        const hitDoorName = (blockedDoor as WorldRect).name;
+        const zone = this.floorplan.privateZones.find(
+          (z) => z.doorCollider?.name === hitDoorName,
+        );
+        if (
+          zone &&
+          this.gateTrigger.triggerOnDoorContact(
+            zone.zoneId,
+            Date.now(),
+            (this.shouldSuppressGatePrompt?.() ?? false) || this.isVideoCallActive,
+          )
+        ) {
+          this.onGateTriggerOpen?.(zone.zoneId);
+        }
       }
     }
 
@@ -282,6 +312,20 @@ export class StageManager {
     }
 
     this.privateFogRenderer?.update(dt, this.elapsedSec, reducedMotion);
+
+    // Smooth sliding security shutter animation (~160ms close/open, instant under reduced motion).
+    if (this.sceneLayers) {
+      const shutterRate = reducedMotion ? 1 : Math.min(1, dt / 0.16 * 2.5);
+      for (const [doorName, graphic] of this.sceneLayers.doorGraphics) {
+        const target = this.lockedDoorNames.has(doorName) ? 1 : 0;
+        const prev = this.doorCloseProgress.get(doorName) ?? 0;
+        const next =
+          Math.abs(target - prev) < 0.01 ? target : prev + (target - prev) * shutterRate;
+        this.doorCloseProgress.set(doorName, next);
+        graphic.scale.set(1, Math.max(0, Math.min(1, next)));
+        graphic.visible = next > 0.01;
+      }
+    }
 
     this.updateViewportCulling();
     telemetryCollector.recordFrame();
@@ -683,7 +727,16 @@ export class StageManager {
 
     if (this.sceneLayers) {
       for (const [doorName, graphic] of this.sceneLayers.doorGraphics) {
-        graphic.visible = this.lockedDoorNames.has(doorName);
+        if (!this.doorCloseProgress.has(doorName)) {
+          this.doorCloseProgress.set(doorName, this.lockedDoorNames.has(doorName) ? 1 : 0);
+        }
+        // Let the per-tick shutter animation slide the door smoothly closed/open.
+        if (readReducedMotion()) {
+          const closed = this.lockedDoorNames.has(doorName);
+          this.doorCloseProgress.set(doorName, closed ? 1 : 0);
+          graphic.scale.set(1, closed ? 1 : 0);
+          graphic.visible = closed;
+        }
       }
     }
   }
@@ -732,7 +785,27 @@ export class StageManager {
         paddingPx,
       );
       // WHY: Audio-vs-visual decoupling keeps HRTF audio active for culled peers.
-      avatar.setRenderable(visible);
+      // Defense-in-depth (P1.3): Also hide remote sprite + WorldHudLayer nameplate
+      // when an avatar sits inside a locked pod the local viewer cannot enter (e.g. Solo Demo).
+      let hiddenInLockedPod = false;
+      if (this.floorplan) {
+        for (const zone of this.floorplan.privateZones) {
+          if (zone.kind !== 'private_invite') continue;
+          const status = this.podStatuses[zone.zoneId];
+          if (!status?.isLocked || status.canEnter) continue;
+          if (
+            avatar.x >= zone.bounds.x &&
+            avatar.x <= zone.bounds.x + zone.bounds.width &&
+            avatar.y >= zone.bounds.y &&
+            avatar.y <= zone.bounds.y + zone.bounds.height
+          ) {
+            hiddenInLockedPod = true;
+            break;
+          }
+        }
+      }
+      avatar.setRenderable(visible && !hiddenInLockedPod);
+      avatar.hudView.visible = !hiddenInLockedPod;
       if (!visible) culledSprites += 1;
     }
     this.culledSprites = culledSprites;

@@ -784,6 +784,7 @@ export function buildPixelOfficeScene(
       .roundRect(cx - 8, cy - 1, 16, 12, 2)
       .fill({ color: COLORS.uiPanel.hex })
       .stroke({ color: COLORS.uiDangerSoft.hex, width: 2 })
+      .moveTo(cx - 5, cy - 1)
       .arc(cx, cy - 1, 5, Math.PI, 0)
       .stroke({ color: COLORS.uiDangerSoft.hex, width: 2 })
       .rect(cx - 1, cy + 3, 2, 4)
@@ -828,7 +829,7 @@ export function buildPixelOfficeScene(
   addPropSprite(layers, props.propTripod, 2410, 990, 1.3, 28, 10);
   addPropSprite(layers, props.propTripod, 1840, 1520, 1.25, 26, 10);
 
-  // Doorway lintels (overhead) + locked security bars (Y-sorted)
+  // Doorway lintels (overhead) + animated sliding security shutter doors (Y-sorted)
   for (const door of floorplan.doors) {
     const lintel = new Graphics()
       .rect(door.x - 4, door.y - WALL_FACE_HEIGHT_PX, door.width + 8, 14)
@@ -836,13 +837,27 @@ export function buildPixelOfficeScene(
       .stroke({ color: COLORS.wallOutline.hex, width: 2 });
     overheadLayer.addChild(lintel);
 
+    // Chunky-slate sliding security shutter anchored at top edge (`pivot/position.y = door.y`)
+    // so animating `scale.y` from `0 -> 1` slides the steel door cleanly shut!
     const doorBar = new Graphics()
-      .rect(door.x, door.y, door.width, door.height)
-      .fill({ color: COLORS.ledRed.hex, alpha: 0.48 })
+      .rect(0, 0, door.width, door.height)
+      .fill({ color: COLORS.uiPanel.hex })
       .stroke({ color: COLORS.uiDangerSoft.hex, width: 2, alpha: 0.95 });
-    for (let bx = door.x + 16; bx < door.x + door.width; bx += 20) {
-      doorBar.rect(bx, door.y + 2, 4, door.height - 4).fill({ color: COLORS.uiDangerSoft.hex, alpha: 0.7 });
+    for (let sy = 5; sy < door.height - 6; sy += 6) {
+      doorBar.rect(2, sy, door.width - 4, 3).fill({ color: COLORS.wallCap.hex, alpha: 0.92 });
+      doorBar.rect(2, sy + 3, door.width - 4, 1).fill({ color: COLORS.wallOutline.hex, alpha: 0.85 });
     }
+    // Glowing red bottom seal bar + center pixel padlock latch
+    doorBar.rect(2, door.height - 4, door.width - 4, 3).fill({ color: COLORS.ledRed.hex });
+    doorBar
+      .rect(Math.round(door.width / 2 - 5), Math.round(door.height / 2 - 5), 10, 10)
+      .fill({ color: COLORS.uiDanger.hex })
+      .stroke({ color: COLORS.uiDangerSoft.hex, width: 1 });
+    doorBar.rect(Math.round(door.width / 2 - 1), Math.round(door.height / 2 - 2), 2, 4).fill({
+      color: COLORS.uiText.hex,
+    });
+    doorBar.position.set(door.x, door.y);
+    doorBar.scale.set(1, 0);
     doorBar.visible = false;
     doorBar.zIndex = door.y + door.height;
     ySortedLayer.addChild(doorBar);

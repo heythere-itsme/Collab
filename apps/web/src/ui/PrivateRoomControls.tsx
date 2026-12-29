@@ -48,7 +48,7 @@ export function PrivateRoomControls(): ReactElement | null {
   const [joinPasscode, setJoinPasscode] = useState<Record<string, string>>({});
   const [dynChatInput, setDynChatInput] = useState('');
 
-  if (!floorplan || isDemoMode) {
+  if (!floorplan) {
     return null;
   }
 
@@ -82,7 +82,7 @@ export function PrivateRoomControls(): ReactElement | null {
     }) ??
     null;
 
-  const showDynamicTrigger = canCreateDynamic || dynamicRooms.length > 0 || activeDynamicRoomId !== null;
+  const showDynamicTrigger = !isDemoMode && (canCreateDynamic || dynamicRooms.length > 0 || activeDynamicRoomId !== null);
   if (!activeZone && !privateRoomNotice && !showDynamicTrigger) {
     return null;
   }
@@ -184,10 +184,10 @@ export function PrivateRoomControls(): ReactElement | null {
             </span>
           </header>
 
-          {!isLocked && isInside && (
+          {(!isLocked || !acl?.hasPasscode) && isInside && !isDemoMode && (
             <div className="space-y-2">
               <p className="text-[11px] font-semibold text-ui-text">
-                Set Access Code to Lock Pod
+                {isLocked ? 'Door Closed — Set Access Code' : 'Set Access Code to Lock Pod'}
               </p>
               <div className="flex gap-1.5">
                 <input
@@ -263,7 +263,7 @@ export function PrivateRoomControls(): ReactElement | null {
               >
                 Enter Access Code
               </button>
-              {acl?.allowKnocks !== false && (
+              {acl?.allowKnocks !== false && !isDemoMode && (
                 <button
                   type="button"
                   onClick={() =>
@@ -342,6 +342,21 @@ export function PrivateRoomControls(): ReactElement | null {
                   </button>
                 </div>
                 <div className="flex flex-col gap-1 pt-1 text-[10px] text-ui-text-muted">
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(acl.allowWalkIns)}
+                      onChange={(e) =>
+                        void handleAction(() =>
+                          socketClient.updatePodSettings({
+                            zoneId: activeZone.zoneId,
+                            allowWalkIns: e.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                    Allow walk-ins (keep door open while occupied)
+                  </label>
                   <label className="flex items-center gap-1.5">
                     <input
                       type="checkbox"

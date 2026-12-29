@@ -13,6 +13,7 @@
 
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { COLORS } from '../config/colors.config';
+import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { socketClient } from '../network/SocketClient';
 import { useRoomStore } from '../store/useRoomStore';
 import { FocusTrapModal } from './FocusTrapModal';
@@ -30,6 +31,7 @@ export function PasscodeGateDialog({
 }: PasscodeGateDialogProps): ReactElement {
   const floorplan = useRoomStore((s) => s.floorplan);
   const privateRooms = useRoomStore((s) => s.privateRooms);
+  const isDemoMode = useRoomStore((s) => s.isDemoMode);
   const zone = floorplan?.privateZones.find((z) => z.zoneId === zoneId) ?? null;
   const acl = privateRooms[zoneId];
 
@@ -45,6 +47,9 @@ export function PasscodeGateDialog({
   const podLabel = zone?.label ?? zoneId;
   const occupantCount = acl?.occupantCount ?? 0;
   const allowKnocks = acl?.allowKnocks !== false;
+  const hasPasscode = acl?.hasPasscode !== false;
+  const isInviteOnly = acl?.accessMode === 'invite_only';
+  const awaitingCodeSetup = !hasPasscode && !isInviteOnly;
   const isLockedOut = lockoutSec > 0;
 
   useEffect(() => {
@@ -70,6 +75,19 @@ export function PasscodeGateDialog({
 
     setSubmitting(true);
     setError(null);
+    if (isDemoMode) {
+      const demoRes = soloDemoController.verifyDemoPodPasscode(zoneId, trimmed);
+      setSubmitting(false);
+      if (demoRes.ok) {
+        onUnlocked(zoneId);
+        return;
+      }
+      setError(demoRes.error ?? 'Incorrect access code.');
+      setCode('');
+      inputRef.current?.focus();
+      return;
+    }
+
     const res = await socketClient.verifyPodPasscode(zoneId, trimmed);
     setSubmitting(false);
 
@@ -133,6 +151,38 @@ export function PasscodeGateDialog({
           </button>
         </header>
 
+        {awaitingCodeSetup || isInviteOnly ? (
+          <div className="space-y-3">
+            <p className="rounded-lg border border-ui-border bg-ui-panel px-3 py-2.5 text-[11px] leading-relaxed text-ui-text-muted">
+              {isInviteOnly
+                ? 'This pod is occupied and invite-only. Request entry to notify the occupant.'
+                : 'Door shut automatically because someone is inside. They have not set an access code yet — knock to request entry, or enter the code here as soon as they set one.'}
+            </p>
+            {knockStatus && (
+              <p role="status" className="text-[11px] text-ui-amber">
+                {knockStatus}
+              </p>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => onDismiss(zoneId)}
+                className="pixel-btn flex-1 rounded-lg bg-ui-surface-alt px-3 py-2 font-semibold text-ui-text"
+              >
+                Cancel
+              </button>
+              {allowKnocks && !isDemoMode && (
+                <button
+                  type="button"
+                  onClick={() => void handleKnock()}
+                  className="pixel-btn flex-1 rounded-lg border-avatar-remote bg-avatar-remote px-3 py-2 font-bold text-ui-panel"
+                >
+                  Knock to Enter
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
           <div className="space-y-1.5">
             <label
@@ -208,8 +258,9 @@ export function PasscodeGateDialog({
             </button>
           </div>
         </form>
+        )}
 
-        {allowKnocks && (
+        {allowKnocks && !awaitingCodeSetup && !isInviteOnly && !isDemoMode && (
           <div className="border-t border-ui-border pt-2.5 text-center">
             <button
               type="button"

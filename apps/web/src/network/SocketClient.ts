@@ -489,6 +489,7 @@ export class SocketClient {
     showNamesToOutsiders?: boolean;
     allowBypassForOwnerOrInvite?: boolean;
     allowKnocks?: boolean;
+    allowWalkIns?: boolean;
   }): Promise<PrivateRoomActionAck> {
     return this.emitPrivateAction('private:update_settings', payload);
   }

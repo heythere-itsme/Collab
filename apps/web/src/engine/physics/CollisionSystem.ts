@@ -111,8 +111,24 @@ export class CollisionSystem {
     deltaY: number,
     halfExtent: number = PHYSICS_CONFIG.avatarRadius,
   ): WorldPoint2D {
+    return this.resolveMoveWithDetails(currentX, currentY, deltaX, deltaY, halfExtent).position;
+  }
+
+  /**
+   * Same split-axis AABB solver as `resolveMove`, also returning the first
+   * locked `doorCollider` that blocked movement so approaching a closed pod
+   * door can open the passcode gate dialog instantaneously (0ms lag).
+   */
+  resolveMoveWithDetails(
+    currentX: number,
+    currentY: number,
+    deltaX: number,
+    deltaY: number,
+    halfExtent: number = PHYSICS_CONFIG.avatarRadius,
+  ): { readonly position: WorldPoint2D; readonly blockedDoor: WorldRect | null } {
     const maxW = Math.max(halfExtent, this.worldWidthPx - halfExtent);
     const maxH = Math.max(halfExtent, this.worldHeightPx - halfExtent);
+    let blockedDoor: WorldRect | null = null;
 
     // Split-axis wall sliding with swept substepping:
     // Testing X before Y lets diagonal movement slide smoothly along walls.
@@ -140,10 +156,13 @@ export class CollisionSystem {
         const rawTarget = i === steps - 1 ? start + delta : start + stepDelta * (i + 1);
         const target = Math.min(Math.max(rawTarget, halfExtent), boundMax);
         let resolved = target;
-        const collide = (rect: WorldRect): void => {
+        const collide = (rect: WorldRect, isDoor: boolean): void => {
           const checkX = axis === 'x' ? resolved : startX;
           const checkY = axis === 'y' ? resolved : startY;
           if (overlapsRect(checkX, checkY, halfExtent, rect)) {
+            if (isDoor && !blockedDoor) {
+              blockedDoor = rect;
+            }
             if (axis === 'x') {
               resolved =
                 delta > 0
@@ -157,8 +176,8 @@ export class CollisionSystem {
             }
           }
         };
-        for (const wall of this.walls) collide(wall);
-        for (const door of this.lockedDoors) collide(door);
+        for (const wall of this.walls) collide(wall, false);
+        for (const door of this.lockedDoors) collide(door, true);
         pos = resolved;
         if (Math.abs(pos - target) > 1e-6) {
           break;
@@ -171,7 +190,7 @@ export class CollisionSystem {
     const nextX = resolveSweptAxis(currentX, currentY, deltaX, 'x');
     const nextY = resolveSweptAxis(nextX, currentY, deltaY, 'y');
 
-    return { x: nextX, y: nextY };
+    return { position: { x: nextX, y: nextY }, blockedDoor };
   }
 
   /**

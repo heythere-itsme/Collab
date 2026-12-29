@@ -35,6 +35,18 @@ test.describe('Milestone v1.5 compact code pods & fog E2E', () => {
       await expect(minimap.getByText(short, { exact: true })).toBeVisible();
     }
     await expect(minimap.getByText(/Vault/i)).toHaveCount(0);
+
+    // Minimap resize presets + collapse/expand work cleanly
+    const svg = minimap.locator('svg').first();
+    await minimap.getByRole('button', { name: 'Large minimap' }).click();
+    await expect(svg).toHaveAttribute('width', '340');
+    await minimap.getByRole('button', { name: 'Small minimap' }).click();
+    await expect(svg).toHaveAttribute('width', '160');
+    await minimap.getByRole('button', { name: 'Minimize map' }).click();
+    await expect(minimap).toBeHidden();
+    await page.getByRole('button', { name: 'Expand map' }).click();
+    await expect(minimap).toBeVisible();
+
     expect(errors).toEqual([]);
   });
 

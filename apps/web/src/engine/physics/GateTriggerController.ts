@@ -14,7 +14,7 @@ import type { GateTrigger } from '@collab/shared';
 import type { PrivateZone, WorldPoint2D } from './TiledMapParser';
 
 /** Dwell duration inside `gateTrigger` before auto-opening dialog (unit: milliseconds). */
-export const GATE_DWELL_MS = 400;
+export const GATE_DWELL_MS = 160;
 
 /** Per-pod suppression cooldown after the user cancels or presses `Esc` (unit: milliseconds). */
 export const GATE_DISMISS_COOLDOWN_MS = 10_000;
@@ -91,6 +91,10 @@ export class GateTriggerController {
       }
       this.activeZoneId = hitZoneId;
       this.enteredAtMs = hitZoneId ? input.nowMs : null;
+    } else if (!hitZoneId) {
+      // Defensive: clear any lingering door-contact flags when standing outside all triggers.
+      this.dismissedWhileInside.clear();
+      this.openedWhileInside.clear();
     }
 
     if (!hitZoneId || this.enteredAtMs === null) {
@@ -116,6 +120,27 @@ export class GateTriggerController {
     }
 
     return { activeTriggerZoneId: hitZoneId, shouldOpenZoneId: null };
+  }
+
+  /**
+   * Immediately requests dialog open when bumping a closed `doorCollider`
+   * unless suppressed by modal/video state, active `10s` cooldown, or already open.
+   */
+  triggerOnDoorContact(zoneId: string, nowMs: number, isSuppressed: boolean): boolean {
+    if (
+      isSuppressed ||
+      this.dismissedWhileInside.has(zoneId) ||
+      this.openedWhileInside.has(zoneId)
+    ) {
+      return false;
+    }
+    const until = this.cooldownUntil.get(zoneId) ?? 0;
+    if (nowMs < until) {
+      return false;
+    }
+    this.activeZoneId = zoneId;
+    this.openedWhileInside.add(zoneId);
+    return true;
   }
 
   /**

@@ -69,6 +69,8 @@ export interface PodRecord {
   showNamesToOutsiders: boolean;
   allowBypassForOwnerOrInvite: boolean;
   allowKnocks: boolean;
+  /** When false (default), any occupied pod closes its door against outsiders automatically. */
+  allowWalkIns: boolean;
   readonly invitedOrder: string[];
   readonly invitedUserIds: Set<string>;
   readonly pendingKnocks: Map<string, KnockRequest>;
@@ -212,6 +214,7 @@ export class PrivateRoomStore {
         showNamesToOutsiders: false,
         allowBypassForOwnerOrInvite: false,
         allowKnocks: true,
+        allowWalkIns: false,
         invitedOrder: [],
         invitedUserIds: new Set(),
         pendingKnocks: new Map(),
@@ -240,19 +243,36 @@ export class PrivateRoomStore {
   }
 
   /**
+   * Returns `true` whenever a pod's exterior door must be shut against outsiders:
+   * explicitly locked (`code_locked`/`invite_only`) OR occupied with walk-ins disabled.
+   */
+  isClosedForOutsiders(record: PodRecord): boolean {
+    return (
+      record.isLocked ||
+      record.accessMode !== 'open' ||
+      (record.occupants.size >= 1 && !record.allowWalkIns)
+    );
+  }
+
+  /**
    * Evaluates whether `userId` is allowed to cross the pod doorway and join
    * its isolated audio/chat channel (P1.2).
    *
-   * WHY (P1.2 strict code-gating): When a pod is `code_locked`, NOBODY outside
-   * can enter without a valid `gateGrant` bound to the current `lockGeneration`
-   * unless the owner explicitly enabled `allowBypassForOwnerOrInvite` (default `false`).
+   * WHY (P1.2 strict code-gating): When a pod is occupied (with `allowWalkIns: false`)
+   * or `code_locked`, NOBODY outside can enter without a valid `gateGrant` bound
+   * to the current `lockGeneration` unless `allowBypassForOwnerOrInvite` is enabled.
    */
   canEnter(record: PodRecord, userId: string): boolean {
-    if (record.accessMode === 'open' || !record.isLocked) {
-      return true;
-    }
     if (record.occupants.has(userId)) {
       return true;
+    }
+    if (!this.isClosedForOutsiders(record)) {
+      return true;
+    }
+    if (record.accessMode === 'open') {
+      // Occupied pod where no passcode has been set yet: shut against outsiders
+      // unless they hold an approved knock/owner grant for this generation.
+      return this.hasActiveGrant(record, userId);
     }
     if (this.hasActiveGrant(record, userId)) {
       return true;
@@ -366,6 +386,7 @@ export class PrivateRoomStore {
     record.showNamesToOutsiders = false;
     record.allowBypassForOwnerOrInvite = false;
     record.allowKnocks = true;
+    record.allowWalkIns = true;
     return ejectedUserIds;
   }
 
@@ -433,13 +454,16 @@ export class PrivateRoomStore {
     }
 
     if (record.accessMode !== 'code_locked' || !record.passcodeHash || !record.passcodeSalt) {
-      if (record.accessMode === 'open') {
+      if (record.accessMode === 'open' && !this.isClosedForOutsiders(record)) {
         return { ok: true, lockGeneration: record.lockGeneration };
       }
       return {
         ok: false,
         code: 'UNAUTHORIZED',
-        error: 'This pod is invite-only — request entry instead.',
+        error:
+          record.accessMode === 'open'
+            ? 'Occupant has not set an access code yet — knock to request entry.'
+            : 'This pod is invite-only — request entry instead.',
       };
     }
 
@@ -579,6 +603,7 @@ export class PrivateRoomStore {
     record.showNamesToOutsiders = false;
     record.allowBypassForOwnerOrInvite = false;
     record.allowKnocks = true;
+    record.allowWalkIns = false;
   }
 
   scheduleOwnerGrace(record: PodRecord): void {
@@ -606,7 +631,7 @@ export class PrivateRoomStore {
     return {
       zoneId: record.zoneId,
       occupantCount: record.occupants.size,
-      isLocked: record.isLocked,
+      isLocked: this.isClosedForOutsiders(record),
       accessMode: record.accessMode,
       hasPasscode: Boolean(record.passcodeHash),
     };
@@ -626,6 +651,7 @@ export class PrivateRoomStore {
     const isAuthorized = this.canEnter(record, viewerId);
     const hasGrant = this.hasActiveGrant(record, viewerId);
     const canSeeNames = isAuthorized || record.showNamesToOutsiders;
+    const closedForOutsiders = this.isClosedForOutsiders(record);
 
     const occupantNames =
       canSeeNames && resolveDisplayName
@@ -639,13 +665,14 @@ export class PrivateRoomStore {
     return {
       zoneId: record.zoneId,
       ownerId: isAuthorized || isOwner ? record.ownerId : null,
-      isLocked: record.isLocked,
+      isLocked: closedForOutsiders,
       accessMode: record.accessMode,
       hasPasscode: Boolean(record.passcodeHash),
       lockGeneration: record.lockGeneration,
       showNamesToOutsiders: record.showNamesToOutsiders,
       allowBypassForOwnerOrInvite: record.allowBypassForOwnerOrInvite,
       allowKnocks: record.allowKnocks,
+      allowWalkIns: record.allowWalkIns,
       occupantCount: record.occupants.size,
       occupants: isAuthorized ? Array.from(record.occupants) : [],
       ...(occupantNames ? { occupantNames } : {}),

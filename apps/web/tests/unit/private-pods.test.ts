@@ -27,6 +27,7 @@ import {
   EMPTY_POD_MIST_ALPHA,
   PrivateFogRenderer,
 } from '../../src/engine/canvas/PrivateFogRenderer';
+import { CollisionSystem } from '../../src/engine/physics/CollisionSystem';
 import {
   GATE_DISMISS_COOLDOWN_MS,
   GATE_DWELL_MS,
@@ -273,6 +274,36 @@ describe('P1.2 scrypt passcodes, lockGeneration grants, brute-force lockout & au
     ]);
     store.dispose();
   });
+
+  it('closes occupied pods against outsiders automatically until allowWalkIns is enabled', async () => {
+    const store = new PrivateRoomStore();
+    const record = store.getOrCreateRecord('room-1', 'private-pod-3');
+    // Empty pod is open
+    expect(store.isClosedForOutsiders(record)).toBe(false);
+    expect(store.canEnter(record, 'bob')).toBe(true);
+
+    // Alice enters -> occupied pod closes shut automatically against outsiders
+    record.occupants.add('alice');
+    record.ownerId = 'alice';
+    expect(store.isClosedForOutsiders(record)).toBe(true);
+    expect(store.canEnter(record, 'bob')).toBe(false);
+    expect(store.canEnter(record, 'alice')).toBe(true);
+    const stateForBob = store.serializeForViewer(record, 'bob');
+    expect(stateForBob.isLocked).toBe(true);
+    expect(stateForBob.hasPasscode).toBe(false);
+    expect(stateForBob.canEnter).toBe(false);
+
+    // Attempting passcode verify before occupant sets a code is rejected cleanly
+    const noCodeRes = await store.verifyPasscode(record, 'bob', '1234', 'ip-bob');
+    expect(noCodeRes.ok).toBe(false);
+    expect(noCodeRes.code).toBe('UNAUTHORIZED');
+
+    // Explicit allowWalkIns opens the occupied pod
+    record.allowWalkIns = true;
+    expect(store.isClosedForOutsiders(record)).toBe(false);
+    expect(store.canEnter(record, 'bob')).toBe(true);
+    store.dispose();
+  });
 });
 
 describe('P1.2 GateTriggerController & P1.3 PrivateFogRenderer rules', () => {
@@ -426,5 +457,31 @@ describe('P1.2 GateTriggerController & P1.3 PrivateFogRenderer rules', () => {
         isViewerInTrigger: false,
       }),
     ).toEqual({ fogAlpha: EMPTY_POD_MIST_ALPHA, vignetteAlpha: 0 });
+  });
+
+  it('reports blocked closed door collider and triggers passcode dialog immediately on contact', () => {
+    const collision = new CollisionSystem(map.walls, map.widthPx, map.heightPx);
+    const pod1Door = map.doors.find((d) => d.name === 'door_private_pod_1')!;
+    collision.setLockedDoors([pod1Door]);
+
+    const res = collision.resolveMoveWithDetails(192, 280, 0, -40, 16);
+    expect(res.blockedDoor?.name).toBe('door_private_pod_1');
+    expect(res.position.y).toBe(pod1Door.y + pod1Door.height + 16);
+
+    const controller = new GateTriggerController();
+    expect(controller.triggerOnDoorContact('private-pod-1', 1000, false)).toBe(true);
+    // Repeated bump while already open does not spam
+    expect(controller.triggerOnDoorContact('private-pod-1', 1100, false)).toBe(false);
+    controller.dismiss('private-pod-1', 1200);
+    expect(controller.triggerOnDoorContact('private-pod-1', 2000, false)).toBe(false);
+    // Leave trigger strip and bump door again past 10s cooldown -> re-armed!
+    controller.update({
+      position: { x: 192, y: 328 },
+      nowMs: 11_500,
+      zones: map.privateZones,
+      podStatuses,
+      isSuppressed: false,
+    });
+    expect(controller.triggerOnDoorContact('private-pod-1', 12_000, false)).toBe(true);
   });
 });

@@ -28,6 +28,9 @@ import { isLineOfSightOccluded } from '../physics/RaycastOcclusion';
 import type { WorldPoint2D, WorldRect } from '../physics/TiledMapParser';
 import { ZoneManager } from '../physics/ZoneManager';
 
+/** Default demo passcode locking Private Pod 1 while Sora (AI) is inside (offline Solo Demo). */
+export const DEMO_POD_PASSCODE = '1234';
+
 /** Tick interval for AI bot patrol movement and occlusion updates (unit: milliseconds; 20Hz = 50ms). */
 const DEMO_TICK_MS = 1000 / PHYSICS_CONFIG.tickRateHz;
 
@@ -231,8 +234,29 @@ export class SoloDemoController {
       channel: 'proximity',
       tags: [],
       mentions: [],
-      body: 'Offline Solo Demo active! Walk toward Marcus (behind the reception desk) for occlusion muffling or enter Private Pod 1 to isolate Sora.',
+      body: 'Offline Solo Demo active! Walk toward Marcus (behind the reception desk) for occlusion muffling, or walk to Private Pod 1 (occupied by Sora — enter demo code 1234 to unlock).',
       sentAt: this.now(),
+    });
+
+    // Close Private Pod 1 by default in Solo Demo so users can test the shutter door & passcode gate offline.
+    store.setPrivateRoomState({
+      zoneId: 'private-pod-1',
+      ownerId: 'demo-bot-booth',
+      isLocked: true,
+      accessMode: 'code_locked',
+      hasPasscode: true,
+      lockGeneration: 1,
+      showNamesToOutsiders: false,
+      allowBypassForOwnerOrInvite: false,
+      allowKnocks: true,
+      allowWalkIns: false,
+      occupantCount: 1,
+      occupants: [],
+      invitedUserIds: [],
+      pendingKnocks: [],
+      hasPendingKnocks: false,
+      hasActiveGrant: false,
+      canEnter: false,
     });
 
     this.bots = DEMO_BOT_CONFIGS.map((config) => this.createBot(context, config));
@@ -270,6 +294,27 @@ export class SoloDemoController {
    */
   getActiveBotCount(): number {
     return this.bots.length;
+  }
+
+  /**
+   * Offline passcode check for Solo Demo so the sliding shutter door and
+   * `PasscodeGateDialog` can be tested with zero backend running.
+   */
+  verifyDemoPodPasscode(zoneId: string, candidate: string): { readonly ok: boolean; readonly error?: string } {
+    const trimmed = candidate.trim();
+    if (zoneId === 'private-pod-1' && trimmed === DEMO_POD_PASSCODE) {
+      const store = useRoomStore.getState();
+      const existing = store.privateRooms[zoneId];
+      if (existing) {
+        store.setPrivateRoomState({
+          ...existing,
+          hasActiveGrant: true,
+          canEnter: true,
+        });
+      }
+      return { ok: true };
+    }
+    return { ok: false, error: `Incorrect access code (Solo Demo hint: ${DEMO_POD_PASSCODE}).` };
   }
 
   /**

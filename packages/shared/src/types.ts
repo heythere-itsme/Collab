@@ -235,6 +235,7 @@ export const UpdatePodSettingsPayloadSchema = z.object({
   showNamesToOutsiders: z.boolean().optional(),
   allowBypassForOwnerOrInvite: z.boolean().optional(),
   allowKnocks: z.boolean().optional(),
+  allowWalkIns: z.boolean().optional(),
 });
 
 /** Inferred update-pod-settings payload type. */
@@ -272,6 +273,7 @@ export const PrivateRoomStateSchema = z.object({
   showNamesToOutsiders: z.boolean().default(false),
   allowBypassForOwnerOrInvite: z.boolean().default(false),
   allowKnocks: z.boolean().default(true),
+  allowWalkIns: z.boolean().default(false),
   occupantCount: z.number().int().nonnegative(),
   occupants: z.array(z.string().min(1)),
   occupantNames: z.array(z.string().min(1).max(64)).optional(),

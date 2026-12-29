@@ -455,7 +455,7 @@ export function createPrivateRoomRelay(
       if (m.roomId !== acl.roomId) continue;
       io.to(socketId).emit('private:state', serializeForViewer(acl, m.userId));
     }
-    if (acl.isLocked) {
+    if (store.isClosedForOutsiders(acl)) {
       options.onVisibilityChanged?.(acl.roomId, acl.zoneId, Array.from(acl.occupants));
     }
     syncIsolation(acl.roomId);
@@ -540,7 +540,7 @@ export function createPrivateRoomRelay(
 
     if (targetZone) {
       const acl = getOrCreateAcl(roomId, targetZone.zoneId);
-      if (acl.isLocked && !isAuthorized(acl, userId)) {
+      if (store.isClosedForOutsiders(acl) && !isAuthorized(acl, userId)) {
         const clamped = getOutsideDoorPoint(targetZone);
         const socketId = findSocketForUser(roomId, userId);
         if (socketId) {
@@ -548,9 +548,9 @@ export function createPrivateRoomRelay(
             zoneId: targetZone.zoneId,
             position: clamped,
             reason:
-              acl.accessMode === 'code_locked'
+              acl.passcodeHash
                 ? 'Locked private pod — enter the access code at the gate.'
-                : 'Locked private pod — ask the owner for an invite.',
+                : 'Private pod is occupied — door closed. Knock or wait for an access code.',
           });
         }
         return {
@@ -569,7 +569,13 @@ export function createPrivateRoomRelay(
       const isIn = targetZone?.zoneId === zone.zoneId;
       if (wasIn !== isIn) {
         if (isIn) {
+          const wasEmpty = acl.occupants.size === 0;
           acl.occupants.add(userId);
+          // First entrant owns the pod immediately so they can set a code or allow walk-ins.
+          if (wasEmpty && !acl.ownerId) {
+            acl.ownerId = userId;
+            acl.allowWalkIns = false;
+          }
           store.cancelEmptyReset(acl);
         } else {
           acl.occupants.delete(userId);
@@ -820,6 +826,9 @@ export function createPrivateRoomRelay(
           acl.pendingKnocks.clear();
         }
       }
+      if (parsed.data.allowWalkIns !== undefined) {
+        acl.allowWalkIns = parsed.data.allowWalkIns;
+      }
       broadcastAcl(acl);
       ack?.({ ok: true, state: serializeForViewer(acl, ctx.membership.userId) });
     });
@@ -888,7 +897,7 @@ export function createPrivateRoomRelay(
         return;
       }
       const acl = getOrCreateAcl(ctx.membership.roomId, zone.zoneId);
-      if (!acl.isLocked) {
+      if (!store.isClosedForOutsiders(acl)) {
         ack?.({ ok: false, error: 'Pod is unlocked — walk right in.' });
         return;
       }
@@ -1153,7 +1162,12 @@ export function createPrivateRoomRelay(
           store.cancelOwnerGrace(acl);
         }
         if (isPointInsidePoly(pos, zone.polygon) && isAuthorized(acl, userId)) {
+          const wasEmpty = acl.occupants.size === 0;
           acl.occupants.add(userId);
+          if (wasEmpty && !acl.ownerId) {
+            acl.ownerId = userId;
+            acl.allowWalkIns = false;
+          }
           store.cancelEmptyReset(acl);
         }
         socket.emit('private:state', serializeForViewer(acl, userId));
@@ -1182,7 +1196,7 @@ export function createPrivateRoomRelay(
     },
     isZoneLocked: (roomId, zoneId) => {
       const acl = store.getRecord(roomId, zoneId);
-      return Boolean(acl?.isLocked);
+      return acl ? store.isClosedForOutsiders(acl) : false;
     },
     isDynamicRoomMember: (roomId, privateRoomId, userId) => {
       const dr = dynamicRooms.get(privateRoomId);
