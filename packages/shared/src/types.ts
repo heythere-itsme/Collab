@@ -8,6 +8,7 @@
  * @see Step 1.1 — Monorepo scaffold, typed configs, and shared schemas
  * @see F1.1–F1.5 — Milestone v1.2 features expansion
  * @see P1.1–P1.3 — Milestone v1.5 compact passcode-gated private pods & fog
+ * @see P1.5 — Avatar profile card, hierarchy rank, active duration & activity status
  */
 
 import { z } from 'zod';
@@ -464,6 +465,15 @@ export type VideoLayoutMode = z.infer<typeof VideoLayoutModeSchema>;
 /* -------------------------------------------------------------------------- */
 
 /**
+ * Schema representing a participant's live activity status displayed on their
+ * avatar profile card (P1.5).
+ */
+export const ActivityStatusSchema = z.enum(['working', 'idle', 'afk', 'dnd']);
+
+/** Inferred participant activity status union type. */
+export type ActivityStatus = z.infer<typeof ActivityStatusSchema>;
+
+/**
  * Schema for a participant record within a room snapshot.
  */
 export const RoomMemberSchema = z.object({
@@ -473,6 +483,8 @@ export const RoomMemberSchema = z.object({
   transform: ParticipantTransformSchema,
   seatId: z.string().min(1).nullable().optional(),
   joinedAt: z.number().int().nonnegative(),
+  activityStatus: ActivityStatusSchema.optional(),
+  lastActiveAt: z.number().int().nonnegative().optional(),
 });
 
 /** Inferred room member type. */

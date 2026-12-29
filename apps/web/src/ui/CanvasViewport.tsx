@@ -128,9 +128,12 @@ export function CanvasViewport(): ReactElement {
       },
       (userId, name, clientX, clientY) => {
         if (!aborted) {
-          useRoomStore.getState().setContextMenuTarget({
-            userId,
-            displayName: name,
+          const s = useRoomStore.getState();
+          const resolvedId = userId === '__self__' ? s.identity : userId;
+          const resolvedName = userId === '__self__' ? (s.displayName || 'You') : name;
+          s.setContextMenuTarget({
+            userId: resolvedId,
+            displayName: resolvedName,
             x: clientX,
             y: clientY,
           });
@@ -169,6 +172,61 @@ export function CanvasViewport(): ReactElement {
       activeGateClearHandler = null;
       stageRef.current = null;
       stage.destroy();
+    };
+  }, []);
+
+  // P1.5: Auto-detect local activity (`working` -> `idle` after 2m -> `afk` after 5m or hidden tab).
+  // Manual `DnD`/`AFK` choices are respected and never overwritten by mouse/keyboard input.
+  useEffect(() => {
+    const IDLE_AFTER_MS = 120_000;
+    const AFK_AFTER_MS = 300_000;
+    let lastInputMs = Date.now();
+
+    const pushStatus = (next: 'working' | 'idle' | 'afk'): void => {
+      const s = useRoomStore.getState();
+      if (s.localActivityStatus === next) return;
+      s.setLocalActivityStatus(next, false);
+      if (!s.isDemoMode) {
+        socketClient.sendActivityStatus(next);
+      }
+    };
+
+    const markActive = (): void => {
+      lastInputMs = Date.now();
+      const s = useRoomStore.getState();
+      if (s.localActivityManual) return;
+      pushStatus('working');
+    };
+
+    const onVisibility = (): void => {
+      const s = useRoomStore.getState();
+      if (s.localActivityManual) return;
+      if (document.hidden) {
+        pushStatus('afk');
+      } else {
+        markActive();
+      }
+    };
+
+    const checker = window.setInterval(() => {
+      const s = useRoomStore.getState();
+      if (s.localActivityManual) return;
+      const idleMs = Date.now() - lastInputMs;
+      if (document.hidden || idleMs >= AFK_AFTER_MS) {
+        pushStatus('afk');
+      } else if (idleMs >= IDLE_AFTER_MS) {
+        pushStatus('idle');
+      }
+    }, 15_000);
+
+    window.addEventListener('keydown', markActive);
+    window.addEventListener('pointerdown', markActive);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(checker);
+      window.removeEventListener('keydown', markActive);
+      window.removeEventListener('pointerdown', markActive);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 

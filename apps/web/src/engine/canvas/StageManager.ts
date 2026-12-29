@@ -498,6 +498,11 @@ export class StageManager {
       appearance: this.localAppearance,
       meta: { displayName: 'You' },
     });
+    this.localAvatar.view.eventMode = 'static';
+    this.localAvatar.view.cursor = 'pointer';
+    this.localAvatar.view.on('pointertap', (ev) => {
+      this.onSelectPeer?.('__self__', 'You', ev.clientX, ev.clientY);
+    });
     this.mountAvatar(this.localAvatar);
 
     this.interactPrompt = new Text({

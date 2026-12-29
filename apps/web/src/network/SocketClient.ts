@@ -9,6 +9,7 @@
  */
 
 import type {
+  ActivityStatus,
   AuditLogEntry,
   ChatChannel,
   ChatHistoryPage,
@@ -124,7 +125,8 @@ export class SocketClient {
     });
 
     socket.on('connect', () => {
-      const { localPosition } = useRoomStore.getState();
+      const { localPosition, localActivityStatus } = useRoomStore.getState();
+      useRoomStore.getState().setLocalJoinedAt(Date.now());
       const storedCreatorToken =
         typeof sessionStorage !== 'undefined'
           ? sessionStorage.getItem(`collab:creator:${roomId}`) ?? undefined
@@ -150,6 +152,9 @@ export class SocketClient {
               sessionStorage.setItem(`collab:creator:${roomId}`, ack.creatorToken);
             }
           }
+          if (localActivityStatus !== 'working') {
+            socket.emit('room:activity', { status: localActivityStatus });
+          }
         },
       );
       // Fetch recent channel history on connect/reconnect for late joiners.
@@ -169,6 +174,9 @@ export class SocketClient {
             x: member.transform.position.x,
             y: member.transform.position.y,
             seatId: member.seatId ?? null,
+            joinedAt: member.joinedAt,
+            ...(member.activityStatus ? { activityStatus: member.activityStatus } : {}),
+            ...(member.lastActiveAt !== undefined ? { lastActiveAt: member.lastActiveAt } : {}),
           })),
       );
       for (const removedId of removedIds) {
@@ -204,6 +212,9 @@ export class SocketClient {
           x: event.member.transform.position.x,
           y: event.member.transform.position.y,
           seatId: event.member.seatId ?? null,
+          joinedAt: event.member.joinedAt,
+          ...(event.member.activityStatus ? { activityStatus: event.member.activityStatus } : {}),
+          ...(event.member.lastActiveAt !== undefined ? { lastActiveAt: event.member.lastActiveAt } : {}),
         });
         if (!hadPacket) {
           spatialAudioEngine.setPeerPosition(
@@ -218,6 +229,15 @@ export class SocketClient {
     socket.on('room:seat', (payload: { userId: string; seatId: string | null }) => {
       useRoomStore.getState().setPeerSeat(payload.userId, payload.seatId);
     });
+
+    socket.on(
+      'room:activity',
+      (payload: { userId: string; activityStatus: ActivityStatus; lastActiveAt: number }) => {
+        useRoomStore
+          .getState()
+          .setPeerActivity(payload.userId, payload.activityStatus, payload.lastActiveAt);
+      },
+    );
 
     socket.on('room:leave', (event: RoomLeaveEvent) => {
       spatialAudioEngine.removePeer(event.userId);
@@ -391,6 +411,11 @@ export class SocketClient {
   sendSeatState(seatId: string | null): void {
     if (!this.socket || !this.socket.connected) return;
     this.socket.emit('room:seat', { seatId });
+  }
+
+  sendActivityStatus(status: ActivityStatus): void {
+    if (!this.socket || !this.socket.connected) return;
+    this.socket.emit('room:activity', { status });
   }
 
   sendChatMessage(

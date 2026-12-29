@@ -11,6 +11,7 @@
  */
 
 import {
+  ActivityStatusSchema,
   ParticipantTransformSchema,
   RoomEventSchema,
   type RoomJoinEvent,
@@ -71,6 +72,10 @@ const SeatPayloadSchema = z.object({
 
 const EmojiPayloadSchema = z.object({
   emoji: z.string().min(1).max(8),
+});
+
+const ActivityPayloadSchema = z.object({
+  status: ActivityStatusSchema,
 });
 
 export interface RoomSocketOptions {
@@ -370,6 +375,8 @@ export function attachRoomSocketServer(
           },
           seatId: existingMember?.seatId ?? null,
           joinedAt: existingMember?.joinedAt ?? timestamp,
+          activityStatus: existingMember?.activityStatus ?? 'working',
+          lastActiveAt: existingMember?.lastActiveAt ?? timestamp,
         };
 
         roomMembers.set(userId, member);
@@ -456,6 +463,39 @@ export function attachRoomSocketServer(
         io.to(candidateSocketId).emit('room:seat', {
           userId: membership.userId,
           seatId: parsed.data.seatId,
+        });
+      }
+    });
+
+    // P1.5: Broadcast validated activity status (working/idle/afk/dnd) with anti-peek filtering.
+    socket.on('room:activity', (rawPayload: unknown) => {
+      const membership = memberships.get(socket.id);
+      const parsed = ActivityPayloadSchema.safeParse(rawPayload);
+      if (!membership || !parsed.success) return;
+      const member = rooms.get(membership.roomId)?.get(membership.userId);
+      if (!member) return;
+      const ts = now();
+      rooms.get(membership.roomId)?.set(membership.userId, {
+        ...member,
+        activityStatus: parsed.data.status,
+        lastActiveAt: ts,
+      });
+      const privateZone = privateRoomRelay.getPrivateZoneOfUser(membership.roomId, membership.userId);
+      const locked = Boolean(privateZone && privateRoomRelay.isZoneLocked(membership.roomId, privateZone));
+      for (const [candidateSocketId, candidate] of memberships) {
+        if (candidate.roomId !== membership.roomId) continue;
+        if (
+          locked &&
+          privateZone &&
+          candidate.userId !== membership.userId &&
+          !privateRoomRelay.isAuthorizedForZone(membership.roomId, privateZone, candidate.userId)
+        ) {
+          continue;
+        }
+        io.to(candidateSocketId).emit('room:activity', {
+          userId: membership.userId,
+          activityStatus: parsed.data.status,
+          lastActiveAt: ts,
         });
       }
     });

@@ -10,6 +10,7 @@
  */
 
 import { useState, type ReactElement } from 'react';
+import { COLORS } from '../config/colors.config';
 import { ZOOM_STEPS } from '../engine/canvas/StageManager';
 import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
@@ -17,6 +18,7 @@ import { socketClient } from '../network/SocketClient';
 import { getMemberTags, useHasPermission, useIsRoomCreator } from '../store/usePermissions';
 import { useRoomStore } from '../store/useRoomStore';
 import { ShareButton } from './ShareButton';
+import { ACTIVITY_STATUS_META } from './UserContextMenu';
 
 const SELF_STATUS_PRESETS = ['Available', 'Design', 'Eng', 'Focus', 'AFK', 'Meeting'] as const;
 
@@ -47,6 +49,8 @@ export function BasicHud(): ReactElement {
   const megaphoneActive = useRoomStore((s) => s.megaphoneBanner?.userId === s.identity);
   const accessSnapshot = useRoomStore((s) => s.accessSnapshot);
   const identity = useRoomStore((s) => s.identity);
+  const localActivityStatus = useRoomStore((s) => s.localActivityStatus);
+  const setLocalActivityStatus = useRoomStore((s) => s.setLocalActivityStatus);
   const isCreator = useIsRoomCreator();
   const canViewMod = useHasPermission('view_reports_and_modlog');
   const canManagePosters = useHasPermission('manage_posters');
@@ -137,9 +141,16 @@ export function BasicHud(): ReactElement {
             onClick={() => setTagPickerOpen((o) => !o)}
             aria-label="Set my status tag"
             aria-expanded={tagPickerOpen}
-            className="pixel-btn font-pixel rounded-lg bg-ui-control-idle px-2 py-1 text-[9px] text-ui-text-muted hover:text-ui-text"
+            className="pixel-btn font-pixel inline-flex items-center gap-1.5 rounded-lg bg-ui-control-idle px-2 py-1 text-[9px] text-ui-text-muted hover:text-ui-text"
           >
-            {myTags.statusTag ? `#${myTags.statusTag}` : '+ Tag'}
+            <span
+              className="inline-block h-2 w-2 rounded-full"
+              style={{
+                backgroundColor: COLORS[ACTIVITY_STATUS_META[localActivityStatus].colorToken].cssRef,
+              }}
+              aria-hidden="true"
+            />
+            {myTags.statusTag ? `#${myTags.statusTag}` : ACTIVITY_STATUS_META[localActivityStatus].label}
           </button>
         )}
 
@@ -291,6 +302,35 @@ export function BasicHud(): ReactElement {
             )}
           </div>
           <div className="flex flex-wrap gap-1">
+            {(['working', 'idle', 'afk', 'dnd'] as const).map((status) => {
+              const meta = ACTIVITY_STATUS_META[status];
+              const active = localActivityStatus === status;
+              return (
+                <button
+                  key={status}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setLocalActivityStatus(status, status === 'dnd' || status === 'afk');
+                    socketClient.sendActivityStatus(status);
+                  }}
+                  className={`font-pixel inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] font-bold ${
+                    active
+                      ? 'border-avatar-local bg-ui-surface-alt text-ui-text'
+                      : 'border-ui-border bg-ui-panel text-ui-text-muted'
+                  }`}
+                >
+                  <span
+                    className="inline-block h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: COLORS[meta.colorToken].cssRef }}
+                    aria-hidden="true"
+                  />
+                  {meta.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap gap-1 border-t border-ui-border pt-1.5">
             {SELF_STATUS_PRESETS.map((preset) => (
               <button
                 key={preset}

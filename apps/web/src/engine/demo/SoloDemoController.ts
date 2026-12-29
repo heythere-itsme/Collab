@@ -9,6 +9,7 @@
  * @see Step 4.3 — Architecture docs, milestone tag guide, and offline solo demo mode
  */
 
+import type { ActivityStatus } from '@collab/shared';
 import { PHYSICS_CONFIG } from '../../config/physics.config';
 import { useRoomStore } from '../../store/useRoomStore';
 import {
@@ -54,6 +55,8 @@ interface DemoBotConfig {
   readonly radiusY: number;
   readonly speedRadPerSec: number;
   readonly initialPhase: number;
+  readonly activityStatus: ActivityStatus;
+  readonly joinedAgoMs: number;
 }
 
 interface ActiveDemoBot {
@@ -82,6 +85,8 @@ const DEMO_BOT_CONFIGS: readonly DemoBotConfig[] = [
     radiusY: 45,
     speedRadPerSec: 0.75,
     initialPhase: 0,
+    activityStatus: 'working',
+    joinedAgoMs: 18 * 60_000,
   },
   {
     userId: 'demo-bot-pillar',
@@ -94,6 +99,8 @@ const DEMO_BOT_CONFIGS: readonly DemoBotConfig[] = [
     radiusY: 14,
     speedRadPerSec: -0.6,
     initialPhase: 1.4,
+    activityStatus: 'idle',
+    joinedAgoMs: 42 * 60_000,
   },
   {
     userId: 'demo-bot-booth',
@@ -106,6 +113,8 @@ const DEMO_BOT_CONFIGS: readonly DemoBotConfig[] = [
     radiusY: 16,
     speedRadPerSec: 0.9,
     initialPhase: 2.6,
+    activityStatus: 'dnd',
+    joinedAgoMs: 7 * 60_000,
   },
 ] as const;
 
@@ -222,9 +231,65 @@ export class SoloDemoController {
     this.active = true;
     store.setRoomName('solo-demo');
     store.setDemoMode(true);
+    store.setLocalJoinedAt(this.now());
     store.setMuted(true);
     store.setListenOnly(false);
     store.setConnectionStatus('connected', null);
+    // Seed realistic map hierarchy roles so clicking any AI bot avatar shows full profile details.
+    store.setAccessSnapshot({
+      roomId: 'solo-demo',
+      creatorId: 'demo-bot-open',
+      roles: [
+        { roleId: 'role-mod', name: 'Host', badgeColorToken: 'avatarLocal', permissions: [], priority: 900 },
+        { roleId: 'role-eng', name: 'Engineer', badgeColorToken: 'zoneHighlight', permissions: [], priority: 500 },
+        { roleId: 'role-design', name: 'Designer', badgeColorToken: 'avatarRemote', permissions: [], priority: 400 },
+        { roleId: 'role-member', name: 'Member', badgeColorToken: 'uiTextMuted', permissions: [], priority: 100 },
+      ],
+      members: {
+        'demo-bot-open': {
+          userId: 'demo-bot-open',
+          roleIds: ['role-mod', 'role-design'],
+          allowOverrides: [],
+          denyOverrides: [],
+          effectivePermissions: [],
+          highestPriority: 900,
+          isCreator: true,
+          customTags: ['Host'],
+          statusTag: 'Leading',
+        },
+        'demo-bot-pillar': {
+          userId: 'demo-bot-pillar',
+          roleIds: ['role-eng'],
+          allowOverrides: [],
+          denyOverrides: [],
+          effectivePermissions: [],
+          highestPriority: 500,
+          isCreator: false,
+          customTags: ['Backend'],
+          statusTag: 'Coffee',
+        },
+        'demo-bot-booth': {
+          userId: 'demo-bot-booth',
+          roleIds: ['role-design'],
+          allowOverrides: [],
+          denyOverrides: [],
+          effectivePermissions: [],
+          highestPriority: 400,
+          isCreator: false,
+          statusTag: 'Focus',
+        },
+        [store.identity]: {
+          userId: store.identity,
+          roleIds: ['role-member'],
+          allowOverrides: [],
+          denyOverrides: [],
+          effectivePermissions: [],
+          highestPriority: 100,
+          isCreator: false,
+        },
+      },
+      serverMuted: {},
+    });
     store.appendChatMessage({
       id: `demo-welcome-${this.now()}`,
       roomId: 'solo-demo',
@@ -413,6 +478,9 @@ export class SoloDemoController {
       displayName: config.displayName,
       x: initX,
       y: initY,
+      joinedAt: this.now() - config.joinedAgoMs,
+      activityStatus: config.activityStatus,
+      lastActiveAt: this.now(),
       lastSeq: 0,
       lastTs: this.now(),
     });
