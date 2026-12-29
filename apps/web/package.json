@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@collab/shared": "workspace:*",
+    "@supabase/supabase-js": "^2.121.0",
     "livekit-client": "2.26.3",
     "motion": "^12.0.0",
     "pixi.js": "8.23.0",

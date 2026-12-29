@@ -14,11 +14,17 @@
     "test": "turbo run test",
     "test:e2e": "pnpm --filter @collab/web test:e2e",
     "stress:bots": "node scripts/load-test-bots.ts",
+    "db:start": "supabase start",
+    "db:stop": "supabase stop",
+    "db:reset": "supabase db reset",
+    "db:migrate": "supabase migration up",
+    "db:types": "supabase gen types typescript --local > packages/shared/src/database.types.ts",
     "dev": "turbo run dev"
   },
   "devDependencies": {
     "@livekit/rtc-node": "^1.2.4",
     "socket.io-client": "^4.8.0",
+    "supabase": "^3.8.0",
     "turbo": "^2.5.0",
     "typescript": "^5.8.0"
   }

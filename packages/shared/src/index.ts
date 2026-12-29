@@ -67,6 +67,24 @@ export {
   ReportCategorySchema,
   ReportStatusSchema,
   ReportEntrySchema,
+  MAX_AVATAR_PHOTO_BYTES,
+  ALLOWED_AVATAR_MIME_TYPES,
+  AllowedAvatarMimeSchema,
+  HexColorSchema,
+  AvatarHairStyleSchema,
+  AvatarAccessorySchema,
+  AvatarAppearanceSchema,
+  USERNAME_REGEX,
+  UsernameSchema,
+  ProfileStatusSchema,
+  isValidIanaTimezone,
+  IanaTimezoneSchema,
+  AvatarPhotoUrlSchema,
+  UserProfileSchema,
+  UpdateUserProfileSchema,
+  UserPreferencesSchema,
+  UpdateUserPreferencesSchema,
+  UserBlockEntrySchema,
 } from './types.js';
 
 export type {
@@ -123,4 +141,22 @@ export type {
   ReportCategory,
   ReportStatus,
   ReportEntry,
+  AllowedAvatarMime,
+  AvatarHairStyle,
+  AvatarAccessory,
+  AvatarAppearanceConfig,
+  ProfileStatus,
+  UserProfile,
+  UpdateUserProfile,
+  UserPreferences,
+  UpdateUserPreferences,
+  UserBlockEntry,
 } from './types.js';
+
+export type {
+  Database,
+  Json,
+  Tables,
+  TablesInsert,
+  TablesUpdate,
+} from './database.types.js';

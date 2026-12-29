@@ -17,6 +17,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { createFastifyAuthGuard, type SupabaseTokenVerifier } from '../auth/verifySupabaseToken.js';
 import type { ServerEnv } from '../config/env.js';
 
 interface StoredInviteRecord {
@@ -215,6 +216,7 @@ export function createInviteStore(
 export interface InviteRouteOptions {
   readonly env: Pick<ServerEnv, 'LIVEKIT_API_SECRET'>;
   readonly inviteStore?: InviteStore;
+  readonly authVerifier?: SupabaseTokenVerifier | null;
   readonly canMintInvite?: (roomName: string, zoneId: string, createdBy: string) => boolean;
 }
 
@@ -239,20 +241,36 @@ const RedeemBodySchema = z.object({
 export const inviteRoute: FastifyPluginAsync<InviteRouteOptions> = async (fastify, options) => {
   const server = fastify.withTypeProvider<ZodTypeProvider>();
   const store = options.inviteStore ?? createInviteStore(options.env.LIVEKIT_API_SECRET);
+  const authGuard = createFastifyAuthGuard(options.authVerifier ?? null);
 
   server.post(
     '/api/invites',
     {
+      preHandler: authGuard,
       schema: {
         body: CreateInviteLinkRequestSchema,
         response: {
           200: CreateInviteLinkResponseSchema,
-          403: z.object({ ok: z.literal(false), error: z.string() }),
+          401: z.object({
+            statusCode: z.number(),
+            error: z.string(),
+            message: z.string(),
+          }),
+          403: z.union([
+            z.object({ ok: z.literal(false), error: z.string() }),
+            z.object({
+              statusCode: z.number(),
+              error: z.string(),
+              message: z.string(),
+            }),
+          ]),
         },
       },
     },
     async (request, reply) => {
-      const { roomName, zoneId, createdBy, expiresInSeconds, maxUses } = request.body;
+      const { roomName, zoneId, expiresInSeconds, maxUses } = request.body;
+      // WHY (DB1.4): Use verified JWT `userId` as invite creator when auth is active.
+      const createdBy = request.supabaseAuth?.userId ?? request.body.createdBy;
       if (options.canMintInvite && !options.canMintInvite(roomName, zoneId, createdBy)) {
         return reply.code(403).send({ ok: false, error: 'Missing manage_invites permission.' });
       }
@@ -285,15 +303,17 @@ export const inviteRoute: FastifyPluginAsync<InviteRouteOptions> = async (fastif
   server.post(
     '/api/invites/:token/redeem',
     {
+      preHandler: authGuard,
       schema: {
         params: TokenParamsSchema,
         body: RedeemBodySchema,
       },
     },
     async (request, reply) => {
+      const userId = request.supabaseAuth?.userId ?? request.body.userId;
       const result = store.redeem(
         request.params.token,
-        request.body.userId,
+        userId,
         request.body.roomName,
         request.body.zoneId,
       );
@@ -307,6 +327,7 @@ export const inviteRoute: FastifyPluginAsync<InviteRouteOptions> = async (fastif
   server.delete(
     '/api/invites/:token',
     {
+      preHandler: authGuard,
       schema: {
         params: TokenParamsSchema,
       },

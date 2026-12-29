@@ -812,3 +812,191 @@ export const ReportEntrySchema = z.object({
 });
 
 export type ReportEntry = z.infer<typeof ReportEntrySchema>;
+
+/* -------------------------------------------------------------------------- */
+/*           DB1.2 / DB1.5 — Supabase Profiles, Preferences & Avatars         */
+/* -------------------------------------------------------------------------- */
+
+/** Maximum allowed size for uploaded profile avatar photos (2 MiB). */
+export const MAX_AVATAR_PHOTO_BYTES = 2 * 1024 * 1024;
+
+/** Allowed raster MIME types for avatar uploads (SVG explicitly prohibited). */
+export const ALLOWED_AVATAR_MIME_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+] as const;
+
+export const AllowedAvatarMimeSchema = z.enum(ALLOWED_AVATAR_MIME_TYPES);
+export type AllowedAvatarMime = z.infer<typeof AllowedAvatarMimeSchema>;
+
+/** Six-digit hex color string used for palette-swapped blocky avatar parts. */
+export const HexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Expected a #RRGGBB hex color');
+
+/** Hair style variants supported by `BlockyAvatarFactory`. */
+export const AvatarHairStyleSchema = z.enum(['short', 'parted', 'curly', 'bun', 'spiky']);
+export type AvatarHairStyle = z.infer<typeof AvatarHairStyleSchema>;
+
+/** Head/face accessory variants supported by `BlockyAvatarFactory`. */
+export const AvatarAccessorySchema = z.enum(['none', 'cap', 'headphones', 'glasses', 'beanie']);
+export type AvatarAccessory = z.infer<typeof AvatarAccessorySchema>;
+
+/**
+ * Validated blocky pixel avatar appearance stored in `public.profiles.avatar_appearance`.
+ * Uses `.strict()` so unexpected keys cannot pollute the persisted JSONB column.
+ */
+export const AvatarAppearanceSchema = z
+  .object({
+    skinTone: HexColorSchema,
+    shirtColor: HexColorSchema,
+    pantsColor: HexColorSchema,
+    hairColor: HexColorSchema,
+    hairStyle: AvatarHairStyleSchema,
+    accessory: AvatarAccessorySchema,
+  })
+  .strict();
+
+export type AvatarAppearanceConfig = z.infer<typeof AvatarAppearanceSchema>;
+
+/** Regex enforcing lowercase alphanumeric/underscore usernames (3–24 chars). */
+export const USERNAME_REGEX = /^[a-z0-9_]{3,24}$/;
+
+/** Normalized username schema matching `public.profiles.username` DB constraint. */
+export const UsernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(USERNAME_REGEX, 'Username must be 3–24 lowercase letters, digits, or underscores.');
+
+/** Public presence status stored in `public.profiles.status`. */
+export const ProfileStatusSchema = z.enum(['available', 'focus', 'in_call', 'brb', 'away']);
+export type ProfileStatus = z.infer<typeof ProfileStatusSchema>;
+
+/**
+ * Validates that a string is a recognized IANA timezone identifier
+ * (e.g. `UTC`, `America/New_York`, `Asia/Kolkata`) using `Intl.DateTimeFormat`.
+ */
+export function isValidIanaTimezone(tz: string): boolean {
+  if (!tz || tz.length > 64) return false;
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const IanaTimezoneSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine(isValidIanaTimezone, 'Must be a valid IANA timezone (e.g. UTC, America/New_York).');
+
+const STORAGE_AVATAR_PATH_REGEX = /^[0-9a-f-]{36}\/avatar\.(png|jpg|jpeg|webp)$/i;
+const HTTPS_URL_REGEX = /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/([^?#\s]*))?(?:[?#][^\s]*)?$/i;
+
+/**
+ * Validates profile avatar photo URLs, permitting only `https://` URLs without
+ * `.svg` extensions or canonical Supabase Storage `{user_id}/avatar.<ext>` paths.
+ * WHY (DB1.3): Prevents `javascript:`, `data:`, and stored-XSS SVG payloads.
+ */
+export const AvatarPhotoUrlSchema = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((val) => {
+    if (STORAGE_AVATAR_PATH_REGEX.test(val)) return true;
+    const match = HTTPS_URL_REGEX.exec(val);
+    if (!match) return false;
+    const pathname = (match[1] ?? '').toLowerCase();
+    if (pathname.endsWith('.svg') || pathname.endsWith('.svgz')) return false;
+    return true;
+  }, 'Avatar photo must be an HTTPS raster image URL or valid storage path (no SVG).');
+
+/** Public user profile aligned with `public.profiles`. */
+export const UserProfileSchema = z.object({
+  id: z.string().uuid(),
+  username: UsernameSchema,
+  display_name: z.string().trim().min(1).max(40),
+  status: ProfileStatusSchema,
+  status_note: z.string().max(80),
+  avatar_appearance: AvatarAppearanceSchema,
+  avatar_photo_url: AvatarPhotoUrlSchema.nullable(),
+  timezone: IanaTimezoneSchema,
+  home_room_slug: z.string().trim().min(1).max(64).nullable(),
+  home_desk_id: z.string().trim().min(1).max(64).nullable(),
+  last_zone_id: z.string().trim().min(1).max(64).nullable(),
+  last_x: z.number().int().min(0).max(10000).nullable(),
+  last_y: z.number().int().min(0).max(10000).nullable(),
+  is_guest: z.boolean(),
+  last_seen_at: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+export type UserProfile = z.infer<typeof UserProfileSchema>;
+
+/** Partial client-editable profile patch schema (excludes server-owned columns). */
+export const UpdateUserProfileSchema = z
+  .object({
+    username: UsernameSchema.optional(),
+    display_name: z.string().trim().min(1).max(40).optional(),
+    status: ProfileStatusSchema.optional(),
+    status_note: z.string().trim().max(80).optional(),
+    avatar_appearance: AvatarAppearanceSchema.optional(),
+    avatar_photo_url: AvatarPhotoUrlSchema.nullable().optional(),
+    timezone: IanaTimezoneSchema.optional(),
+    home_room_slug: z.string().trim().min(1).max(64).nullable().optional(),
+    home_desk_id: z.string().trim().min(1).max(64).nullable().optional(),
+  })
+  .strict();
+
+export type UpdateUserProfile = z.infer<typeof UpdateUserProfileSchema>;
+
+/** Per-user preferences aligned with `public.user_preferences`. */
+export const UserPreferencesSchema = z.object({
+  user_id: z.string().uuid(),
+  audio_input_device_id: z.string().max(256).nullable(),
+  audio_output_device_id: z.string().max(256).nullable(),
+  noise_suppression: z.boolean(),
+  push_to_talk_enabled: z.boolean(),
+  push_to_talk_key: z.string().trim().min(1).max(32),
+  master_volume: z.number().min(0).max(1),
+  eco_mode_enabled: z.boolean(),
+  chime_enabled: z.boolean(),
+  reduced_motion: z.boolean(),
+  show_timezone_on_hover: z.boolean(),
+  updated_at: z.string(),
+});
+
+export type UserPreferences = z.infer<typeof UserPreferencesSchema>;
+
+/** Partial client-editable preferences patch schema. */
+export const UpdateUserPreferencesSchema = z
+  .object({
+    audio_input_device_id: z.string().max(256).nullable().optional(),
+    audio_output_device_id: z.string().max(256).nullable().optional(),
+    noise_suppression: z.boolean().optional(),
+    push_to_talk_enabled: z.boolean().optional(),
+    push_to_talk_key: z.string().trim().min(1).max(32).optional(),
+    master_volume: z.number().min(0).max(1).optional(),
+    eco_mode_enabled: z.boolean().optional(),
+    chime_enabled: z.boolean().optional(),
+    reduced_motion: z.boolean().optional(),
+    show_timezone_on_hover: z.boolean().optional(),
+  })
+  .strict();
+
+export type UpdateUserPreferences = z.infer<typeof UpdateUserPreferencesSchema>;
+
+/** Serialized block entry returned to the initiating blocker (`public.user_blocks`). */
+export const UserBlockEntrySchema = z.object({
+  blocked_id: z.string().uuid(),
+  reason: z.string().max(200),
+  created_at: z.string(),
+  display_name: z.string().optional(),
+  username: z.string().optional(),
+});
+
+export type UserBlockEntry = z.infer<typeof UserBlockEntrySchema>;

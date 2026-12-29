@@ -26,6 +26,7 @@ import {
 } from 'livekit-client';
 import { PHYSICS_CONFIG, TICK_INTERVAL_MS } from '../config/physics.config';
 import { spatialAudioEngine } from '../engine/audio/SpatialAudioEngine';
+import { buildAuthHeaders } from '../lib/supabaseClient';
 import { useRoomStore, type CameraTrackState } from '../store/useRoomStore';
 import { getServerUrl, socketClient } from './SocketClient';
 
@@ -130,9 +131,10 @@ export class LiveKitManager {
     store.setListenOnly(false);
 
     try {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch(`${getServerUrl()}/api/token`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ roomName: sanitizedRoom, identity, displayName }),
       });
 

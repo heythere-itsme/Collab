@@ -22,8 +22,19 @@ export function makeBlockPairKey(userA: string, userB: string): string {
 
 export interface MutualBlockRelay {
   readonly registerSocket: (socket: Socket) => void;
-  readonly addBlock: (roomId: string, initiatorId: string, targetUserId: string) => { ok: boolean; error?: string };
-  readonly removeBlock: (roomId: string, initiatorId: string, targetUserId: string) => { ok: boolean; error?: string };
+  readonly addBlock: (
+    roomId: string,
+    initiatorId: string,
+    targetUserId: string,
+    skipPersist?: boolean,
+  ) => { ok: boolean; error?: string };
+  readonly removeBlock: (
+    roomId: string,
+    initiatorId: string,
+    targetUserId: string,
+    skipPersist?: boolean,
+  ) => { ok: boolean; error?: string };
+  readonly seedBlockPair: (roomId: string, blockerId: string, blockedId: string) => void;
   readonly isMutuallyBlocked: (roomId: string, userA: string, userB: string) => boolean;
   readonly getBlockedByUser: (roomId: string, userId: string) => string[];
   readonly getMutuallyBlockedPeers: (roomId: string, userId: string) => string[];
@@ -31,6 +42,7 @@ export interface MutualBlockRelay {
 
 export interface MutualBlockRelayOptions {
   readonly onPairChanged?: (roomId: string) => void;
+  readonly onBlockPersisted?: (initiatorId: string, targetUserId: string, added: boolean) => void;
 }
 
 /**
@@ -100,6 +112,7 @@ export function createMutualBlockRelay(
     roomId: string,
     initiatorId: string,
     targetUserId: string,
+    skipPersist = false,
   ): { ok: boolean; error?: string } => {
     if (initiatorId === targetUserId) {
       return { ok: false, error: 'You cannot block yourself.' };
@@ -116,6 +129,9 @@ export function createMutualBlockRelay(
     emitUserBlockState(roomId, initiatorId);
     emitUserBlockState(roomId, targetUserId);
     options.onPairChanged?.(roomId);
+    if (!skipPersist) {
+      options.onBlockPersisted?.(initiatorId, targetUserId, true);
+    }
     return { ok: true };
   };
 
@@ -123,6 +139,7 @@ export function createMutualBlockRelay(
     roomId: string,
     initiatorId: string,
     targetUserId: string,
+    skipPersist = false,
   ): { ok: boolean; error?: string } => {
     const map = getRoomMap(roomId);
     const key = makeBlockPairKey(initiatorId, targetUserId);
@@ -138,7 +155,22 @@ export function createMutualBlockRelay(
     emitUserBlockState(roomId, initiatorId);
     emitUserBlockState(roomId, targetUserId);
     options.onPairChanged?.(roomId);
+    if (!skipPersist) {
+      options.onBlockPersisted?.(initiatorId, targetUserId, false);
+    }
     return { ok: true };
+  };
+
+  const seedBlockPair = (roomId: string, blockerId: string, blockedId: string): void => {
+    if (blockerId === blockedId) return;
+    const map = getRoomMap(roomId);
+    const key = makeBlockPairKey(blockerId, blockedId);
+    let initiators = map.get(key);
+    if (!initiators) {
+      initiators = new Set();
+      map.set(key, initiators);
+    }
+    initiators.add(blockerId);
   };
 
   const isMutuallyBlocked = (roomId: string, userA: string, userB: string): boolean => {
@@ -187,6 +219,7 @@ export function createMutualBlockRelay(
     registerSocket,
     addBlock,
     removeBlock,
+    seedBlockPair,
     isMutuallyBlocked,
     getBlockedByUser,
     getMutuallyBlockedPeers,

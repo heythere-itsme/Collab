@@ -16,6 +16,7 @@ import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
 import { socketClient } from '../network/SocketClient';
 import { getMemberTags, useHasPermission, useIsRoomCreator } from '../store/usePermissions';
+import { useAuthStore } from '../store/useAuthStore';
 import { useRoomStore } from '../store/useRoomStore';
 import { ShareButton } from './ShareButton';
 import { ACTIVITY_STATUS_META } from './UserContextMenu';
@@ -62,8 +63,12 @@ export function BasicHud(): ReactElement {
   const myTags = getMemberTags(accessSnapshot, identity);
 
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [statusDraft, setStatusDraft] = useState('');
   const [tagFeedback, setTagFeedback] = useState<string | null>(null);
+  const authConfigured = useAuthStore((s) => s.isConfigured);
+  const authUser = useAuthStore((s) => s.user);
+  const setProfileSettingsOpen = useRoomStore((s) => s.setProfileSettingsOpen);
 
   const handleToggleMute = (): void => {
     void liveKitManager.toggleMute();
@@ -269,6 +274,18 @@ export function BasicHud(): ReactElement {
           </>
         )}
 
+        {!isDemoMode && authConfigured && authUser && (
+          <button
+            type="button"
+            onClick={() => setMoreMenuOpen((o) => !o)}
+            aria-expanded={moreMenuOpen}
+            aria-label="More options"
+            className={`pixel-btn rounded-lg bg-ui-control-idle px-2 py-1 font-medium text-ui-text-muted hover:text-ui-text ${FOCUS_RING}`}
+          >
+            More
+          </button>
+        )}
+
         <button
           type="button"
           onClick={handleLeave}
@@ -278,6 +295,27 @@ export function BasicHud(): ReactElement {
           Leave
         </button>
       </div>
+
+      {moreMenuOpen && !isDemoMode && authConfigured && authUser && (
+        <div
+          role="menu"
+          aria-label="More menu"
+          className="pixel-panel w-48 space-y-1 rounded-xl p-1.5 text-[11px] text-ui-text"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMoreMenuOpen(false);
+              setProfileSettingsOpen(true);
+            }}
+            className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left hover:bg-ui-surface-alt"
+          >
+            <span>Profile Settings</span>
+            <span className="font-pixel text-[9px] text-avatar-local">SYNC</span>
+          </button>
+        </div>
+      )}
 
       {tagPickerOpen && !isDemoMode && (
         <div

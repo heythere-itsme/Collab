@@ -11,6 +11,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { createFastifyAuthGuard, type SupabaseTokenVerifier } from '../auth/verifySupabaseToken.js';
 
 /** Maximum allowed decoded poster image upload size (unit: bytes; 2 MB). */
 export const MAX_POSTER_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -83,12 +84,18 @@ const UploadPosterImageSchema = z.object({
 
 const storedMedia = new Map<string, { readonly buffer: Buffer; readonly mime: DetectedImageType['mime'] }>();
 
-export const postersRoute: FastifyPluginAsync = async (fastify) => {
+export interface PostersRouteOptions {
+  readonly authVerifier?: SupabaseTokenVerifier | null;
+}
+
+export const postersRoute: FastifyPluginAsync<PostersRouteOptions> = async (fastify, options) => {
   const server = fastify.withTypeProvider<ZodTypeProvider>();
+  const authGuard = createFastifyAuthGuard(options.authVerifier ?? null);
 
   server.post(
     '/api/posters/upload',
     {
+      preHandler: authGuard,
       schema: {
         body: UploadPosterImageSchema,
       },

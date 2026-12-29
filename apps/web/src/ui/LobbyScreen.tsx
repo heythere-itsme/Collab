@@ -26,7 +26,9 @@ import {
 } from '../engine/canvas/BlockyAvatarFactory';
 import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
+import { useAuthStore } from '../store/useAuthStore';
 import { AVATAR_PRESETS, useRoomStore } from '../store/useRoomStore';
+import { AuthPanel } from './AuthPanel';
 import { FocusTrapModal } from './FocusTrapModal';
 
 const PREVIEW_DIRS: readonly AvatarDirection[] = ['south', 'east', 'north', 'west'];
@@ -60,6 +62,8 @@ export function LobbyScreen(): ReactElement {
   const [previewWave, setPreviewWave] = useState(false);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const authConfigured = useAuthStore((s) => s.isConfigured);
+  const authUser = useAuthStore((s) => s.user);
   const previewStreamRef = useRef<MediaStream | null>(null);
   const previewCtxRef = useRef<AudioContext | null>(null);
   const previewSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
@@ -236,6 +240,8 @@ export function LobbyScreen(): ReactElement {
             </div>
           </div>
         </header>
+
+        <AuthPanel />
 
         <div className="grid grid-cols-2 gap-3">
           <label className="space-y-1 text-xs">
@@ -480,10 +486,14 @@ export function LobbyScreen(): ReactElement {
         <div className="space-y-2">
           <button
             type="submit"
-            disabled={isConnecting || roomName.trim().length === 0}
+            disabled={isConnecting || roomName.trim().length === 0 || (authConfigured && !authUser)}
             className="pixel-btn w-full rounded-lg border-avatar-local bg-avatar-local px-4 py-2.5 text-sm font-bold text-ui-panel focus-visible:ring-2 focus-visible:ring-ui-text focus-visible:outline-none disabled:cursor-wait disabled:opacity-60"
           >
-            {isConnecting ? 'Joining...' : 'Enter Office'}
+            {isConnecting
+              ? 'Joining...'
+              : authConfigured && !authUser
+                ? 'Sign In Above to Enter Office'
+                : 'Enter Office'}
           </button>
           <button
             type="button"
