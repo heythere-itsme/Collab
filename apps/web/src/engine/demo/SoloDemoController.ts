@@ -175,6 +175,7 @@ export class SoloDemoController {
   private readonly now: () => number;
 
   private active = false;
+  private previousRoomName = 'lobby-1';
   private context: AudioContext | null = null;
   private zoneManager: ZoneManager | null = null;
   private walls: readonly WorldRect[] = [];
@@ -230,6 +231,7 @@ export class SoloDemoController {
     }
 
     this.active = true;
+    this.previousRoomName = store.roomName === 'solo-demo' ? 'lobby-1' : store.roomName;
     store.setRoomName('solo-demo');
     store.setDemoMode(true);
     store.setLocalJoinedAt(this.now());
@@ -431,7 +433,9 @@ export class SoloDemoController {
       await ctx.close().catch(() => undefined);
     }
 
+    const restoreRoom = this.previousRoomName || 'lobby-1';
     useRoomStore.getState().resetSession();
+    useRoomStore.getState().setRoomName(restoreRoom);
   }
 
   private createBot(context: AudioContext, config: DemoBotConfig): ActiveDemoBot {
