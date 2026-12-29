@@ -180,6 +180,7 @@ export class SoloDemoController {
   private walls: readonly WorldRect[] = [];
   private listenerPos: WorldPoint2D = { x: 640, y: 400 };
   private bots: ActiveDemoBot[] = [];
+  private readonly botVolumes = new Map<string, number>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: SoloDemoOptions = {}) {
@@ -362,6 +363,15 @@ export class SoloDemoController {
   }
 
   /**
+   * Adjusts an individual AI bot's output gain (`0..2`) so the profile card's
+   * Mute/Unmute button genuinely silences demo bot voices offline.
+   */
+  setBotVolume(userId: string, volume: number): void {
+    this.botVolumes.set(userId, Math.min(2, Math.max(0, volume)));
+    this.updateBotAudioStates();
+  }
+
+  /**
    * Offline passcode check for Solo Demo so the sliding shutter door and
    * `PasscodeGateDialog` can be tested with zero backend running.
    */
@@ -410,6 +420,7 @@ export class SoloDemoController {
       bot.gainNode.disconnect();
     }
     this.bots = [];
+    this.botVolumes.clear();
     this.zoneManager?.clear();
     this.zoneManager = null;
     this.walls = [];
@@ -539,7 +550,7 @@ export class SoloDemoController {
       const distanceGain = dist <= PHYSICS_CONFIG.maxDistance ? 1 : 0;
       const zoneGain = this.zoneManager ? this.zoneManager.getIsolationGain(listenerZone, botZone) : 1;
 
-      let targetGain = distanceGain * zoneGain;
+      let targetGain = distanceGain * zoneGain * (this.botVolumes.get(bot.config.userId) ?? 1);
       if (targetGain > 0 && this.walls.length > 0) {
         const occluded = isLineOfSightOccluded(this.listenerPos, botPos, this.walls);
         if (occluded !== bot.occluded) {

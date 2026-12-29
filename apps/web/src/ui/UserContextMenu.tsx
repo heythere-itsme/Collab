@@ -17,6 +17,7 @@
 import type { ActivityStatus } from '@collab/shared';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { COLORS, type ColorTokenKey } from '../config/colors.config';
+import { soloDemoController } from '../engine/demo/SoloDemoController';
 import { liveKitManager } from '../network/LiveKitManager';
 import { socketClient } from '../network/SocketClient';
 import {
@@ -299,10 +300,15 @@ export function UserContextMenu(): ReactElement | null {
           {/* Personal audio mute/unmute (does not block chat or trigger mutual block) */}
           <button
             type="button"
+            disabled={isBlocked}
             onClick={() => {
-              liveKitManager.setPeerVolume(target.userId, isLocallyMuted ? 1 : 0);
+              const nextVol = isLocallyMuted ? 1 : 0;
+              liveKitManager.setPeerVolume(target.userId, nextVol);
+              if (isDemoMode) {
+                soloDemoController.setBotVolume(target.userId, nextVol);
+              }
             }}
-            className={`pixel-btn w-full rounded-lg px-2.5 py-1.5 text-left ${
+            className={`pixel-btn w-full rounded-lg px-2.5 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-55 ${
               isLocallyMuted
                 ? 'border-zone-highlight bg-zone-highlight/15 text-zone-highlight'
                 : 'bg-ui-surface-alt text-ui-text'
@@ -312,9 +318,11 @@ export function UserContextMenu(): ReactElement | null {
               {isLocallyMuted ? 'Unmute Person' : 'Mute Person'}
             </p>
             <p className="text-[9px] text-ui-text-muted">
-              {isLocallyMuted
-                ? 'Restore this person’s voice audio for you.'
-                : 'Silence this person’s voice locally without blocking chat.'}
+              {isBlocked
+                ? 'Unblock user first to restore audio.'
+                : isLocallyMuted
+                  ? 'Restore this person’s voice audio for you.'
+                  : 'Silence this person’s voice locally without blocking chat.'}
             </p>
           </button>
 

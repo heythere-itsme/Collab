@@ -247,7 +247,14 @@ export class LiveKitManager {
   }
 
   setPeerVolume(peerId: string, volume: number): void {
-    useRoomStore.getState().setPeerVolume(peerId, volume);
+    const store = useRoomStore.getState();
+    // WHY (R1.5 defense-in-depth): Never let a local volume slider unmute a
+    // mutually blocked peer; user must explicitly unblock first.
+    if (store.mutuallyBlocked.includes(peerId)) {
+      spatialAudioEngine.setPeerVolume(peerId, 0);
+      return;
+    }
+    store.setPeerVolume(peerId, volume);
     spatialAudioEngine.setPeerVolume(peerId, volume);
   }
 
